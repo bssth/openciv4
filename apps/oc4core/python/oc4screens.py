@@ -33,7 +33,6 @@ _drop = [None, 0]       # the pull down whose list is open (file id, name), and 
 _areas = []             # what scrolls under the mouse, back to front: (x0, y0, x1, y1, file id, name, step, down, sideways)
 _bars = {}              # the scroll bars: (file id, name, part) -> (x0, y0, x1, y1)
 _dropRects = {}         # where each pull down is: (file id, name) -> (x0, y0, x1, y1)
-_editSelectAll = [False]
 _editFocus = [None]     # the edit box typed into: (file id, name), or None
 
 
@@ -116,8 +115,8 @@ class _Widget(object):
 		self.scroll = False
 		self.children = []
 		self.maxChars = 0      # an edit box's: at most this many characters (0: any)
-		self.password = False
 		self.allowed = None    # ... and only these (None: any)
+		self.password = False
 		self.bars = None       # stacked bars: [[percent, (r, g, b, a)], ...]
 		self.lists = None      # multi lists: [[(texture, wt, d1, d2, option, disabledTexture), ...], ...]
 		self.columns = None    # tables: [[header, width, right], ...]
@@ -1870,31 +1869,19 @@ def openDropdown(fileId, name):
 	_changed()
 
 
-def _availableEdit(screen, widget):
-	if widget is None or widget.kind != 'edit' or not widget.enabled or not screen.shown:
-		return False
-	while widget is not None:
-		if not widget.shown:
-			return False
-		widget = screen.get(widget.parent) if widget.parent is not None else None
-	return True
-
-
 def _focusedEdit():
 	if _editFocus[0] is None:
 		return None
-	fileId, name = _editFocus[0]
-	s = _screens.get(fileId)
-	w = s.get(name) if s is not None else None
-	return w if _availableEdit(s, w) else None
+	s = _screens.get(_editFocus[0][0])
+	w = s.get(_editFocus[0][1]) if s is not None else None
+	return w if w is not None and w.kind == 'edit' and w.enabled and s.shown else None
 
 
 def focusEdit(fileId, name):
 	"""A click on an edit box: the keys type into it (on anything else: into none)."""
 	s = _screens.get(int(fileId))
 	w = s.get(_str(name)) if s is not None else None
-	key = (int(fileId), _str(name)) if _availableEdit(s, w) else None
-	_editSelectAll[0] = False
+	key = (int(fileId), _str(name)) if w is not None and w.kind == 'edit' and w.enabled else None
 	if key != _editFocus[0]:
 		_editFocus[0] = key
 		_changed()
@@ -1902,38 +1889,27 @@ def focusEdit(fileId, name):
 
 def editFocused():
 	"""Whether an edit box takes the keys."""
-	if _focusedEdit() is None:
-		focusEdit(-1, '')
-		return False
-	return True
+	return _focusedEdit() is not None
 
 
 def typeIntoEdit(text):
-	"""Apply edit keys and text in the order they arrived."""
+	"""Typed while an edit box has the keys: characters go in, Backspace takes the last out,
+	Enter or Esc ends the typing."""
 	w = _focusedEdit()
 	if w is None:
-		focusEdit(-1, '')
+		_editFocus[0] = None
 		return
+	value = w.text
 	for c in _text(text):
-		if c == u'\x01':
-			_editSelectAll[0] = True
-		elif c in (u'\t', u'\x02'):
-			s = _screens[_editFocus[0][0]]
-			edits = sorted((item for item in s.widgets.values() if _availableEdit(s, item)), key=lambda item: item.seq)
-			step = 1 if c == u'\t' else -1
-			w = edits[(edits.index(w) + step) % len(edits)]
-			focusEdit(s.id, w.name)
+		if c == u'\b':
+			value = value[:-1]
 		elif c in (u'\r', u'\x1b'):
-			focusEdit(-1, '')
-			break
-		elif c == u'\b':
-			_set(w, 'text', u'' if _editSelectAll[0] else w.text[:-1])
-			_editSelectAll[0] = False
-		elif c >= u' ' and (w.allowed is None or c in w.allowed):
-			value = u'' if _editSelectAll[0] else w.text
-			if not w.maxChars or len(value) < w.maxChars:
-				_set(w, 'text', value + c)
-				_editSelectAll[0] = False
+			_editFocus[0] = None
+			break # (the rest of the keys are not the edit box's)
+		elif c >= u' ' and (w.allowed is None or c in w.allowed) and (not w.maxChars or len(value) < w.maxChars):
+			value += c
+	_set(w, 'text', value)
+	_changed()
 
 
 def closeDropdown():
