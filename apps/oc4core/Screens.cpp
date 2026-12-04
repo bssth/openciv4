@@ -801,6 +801,13 @@ if _walls:
 				choice.kind = MenuChoice::Kind::Join;
 				choice.join = t[1].cast<std::string>();
 			}
+			else if (kind == "pitboss")
+			{
+				choice.kind = MenuChoice::Kind::Pitboss;
+				choice.join = t[1].cast<std::string>();
+				choice.seat = t[2].cast<int>();
+				choice.password = t[3].cast<std::string>();
+			}
 			else if (kind == "new")
 			{
 				choice.kind = MenuChoice::Kind::NewGame;

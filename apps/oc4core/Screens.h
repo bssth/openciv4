@@ -56,13 +56,15 @@ namespace oc4::host
 	{
 		enum class Kind
 		{
-			NewGame, Load, Join, Mod, Exit
+			NewGame, Load, Join, Pitboss, Mod, Exit
 		};
 		Kind kind = Kind::Exit;
 		NewGameSettings game;
 		std::filesystem::path save;
 		int host = 0;     // a multiplayer game hosted for this many humans (port 2056), 0 none
 		std::string join; // ... or the one at this address joined
+		int seat = -1;
+		std::string password;
 		std::string mod;  // ... or this mod played instead ("Mods\Name\" as saves have it; empty: none)
 	};
 

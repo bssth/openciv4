@@ -1265,6 +1265,11 @@ class CyGInterfaceScreen(object):
 		w = self._s.get(szName)
 		return w.text if w is not None else u''
 
+	def setEditBoxPassword(self, szName):
+		w = self._s.get(szName)
+		if w is not None:
+			_set(w, 'style', 'password')
+
 	def setEditBoxMaxCharCount(self, szName, iMaxCharCount=0, *args):
 		w = self._s.get(szName)
 		if w is not None:
@@ -1684,7 +1689,7 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 	flags = w.flags
 	if kind == 'text' and w.mode == 'rel':
 		flags = (flags & ~(_FONT_CENTER | _FONT_RIGHT)) | _FONT_LEFT
-	text = w.text
+	text = u'*' * len(w.text) if kind == 'edit' and w.style == 'password' else w.text
 	if kind == 'edit' and _editFocus[0] == (s.id, w.name):
 		text = text + u'|' # (the caret: typed into)
 	out.append((base + (-1,), kind, x, y, x + width, y + height, clip, w.style if w.style else w.pstyle, text, w.tex, w.tex2, w.font, flags,
