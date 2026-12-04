@@ -199,7 +199,12 @@ credentials and runtime saves are created in a private temporary directory.
 that loads the snapshot, follows frames and verifies checksums for that duration.
 It exits unsuccessfully on disconnect or desynchronization.
 
-The refreshed upstream integration checkout combines engine `10de692`, runtime
+The draft now merges upstream engine `8b7d855`, which pins SDK `01d65b2`.
+It uses upstream's edit-box input and adds password masking for PitBoss login.
+The Linux Release build, all 16 CTests, and the two-client integration harness
+with both BtS and Next War pass on this revision.
+
+The earlier integration checkout combined engine `10de692`, runtime
 PR #32 at `ec06495`, headless PR #40 at `d675ab1`, this PitBoss branch and shader
 fix #44 at `631d299`. It uses the unchanged upstream SDK `7eb1d6b` and a private
 shared UCS-4 Python 2.7 runtime. This validation does not use fork-only engine or

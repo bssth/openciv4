@@ -65,8 +65,9 @@ namespace oc4::anim
 				T outA, inB;
 				if (g.interpolation == KeyType::Quadratic)
 				{
-					outA = a.forward;
-					inB = b.backward;
+					// Leave a along its outgoing tangent, arrive at b along its incoming one.
+					outA = a.outTangent;
+					inB = b.inTangent;
 				}
 				else
 				{
@@ -578,6 +579,11 @@ namespace oc4::anim
 		default:
 			return m_startTime + std::fmod(std::max(t, 0.0f), span);
 		}
+	}
+
+	bool Sequence::drivesVisibility(int node) const
+	{
+		return std::ranges::any_of(m_visibility, [&](const VisibilityChannel& v) { return v.node == node; });
 	}
 
 	void Sequence::apply(float time, Pose& pose) const

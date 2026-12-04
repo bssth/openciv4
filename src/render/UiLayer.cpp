@@ -199,6 +199,19 @@ namespace oc4::render
 		return -1;
 	}
 
+	bool UiLayer::onMainMinimap(int x, int y) const
+	{
+		for (size_t i = m_items.size(); i-- > 0;)
+			if (const Item& it = m_items[i]; inside(it, x, y))
+			{
+				if (it.kind == Kind::Minimap)
+					return it.style != "__screenmap";
+				if (it.interactive || it.blocks)
+					return false;
+			}
+		return false;
+	}
+
 	bool UiLayer::solid(int x, int y) const
 	{
 		for (const Item& it : m_items)
@@ -286,6 +299,8 @@ namespace oc4::render
 			const float ix = std::round(it.x0 + (w - iw) / 2), iy = std::round(it.y0 + (h - ih) / 2);
 			Theme::draw(o, image, ix, iy, ix + iw, iy + ih, it.alpha);
 		}
+		if (const Theme::Skin& mark = !b->mark[size_t(state)].empty() ? b->mark[size_t(state)] : b->mark[size_t(base)]; !mark.empty())
+			Theme::draw(o, mark, it.x0, it.y0, it.x1, it.y1, it.alpha);
 		return true;
 	}
 
@@ -300,6 +315,8 @@ namespace oc4::render
 	std::optional<MapWindow::UiClick> UiLayer::release(int x, int y, bool shift, bool ctrl, bool alt)
 	{
 		const int pressed = std::exchange(m_pressed, -1);
+		if (pressed < 0 && hit(x, y) < 0)
+			return MapWindow::UiClick{ -1, m_pressedRight, shift, ctrl, alt }; // (on no widget: an open list closes)
 		if (pressed < 0 || hit(x, y) != pressed || !m_items[size_t(pressed)].enabled)
 			return std::nullopt;
 		return MapWindow::UiClick{ pressed, m_pressedRight, shift, ctrl, alt };
@@ -428,8 +445,10 @@ namespace oc4::render
 				}
 				else if (!themed)
 				{
-					o.rect(x0, y0, x1, y1, hot ? Color{ 0.22f, 0.27f, 0.36f } : Color{ 0.12f, 0.14f, 0.2f }, 0.9f * alpha, 4);
-					o.frame(x0, y0, x1, y1, hot ? kHot : kEdge, 0.8f * alpha, 4, 1);
+					// (a disabled edit box greyed: its box and text fainter)
+					const float dim = it.kind == Kind::Edit && !it.enabled ? 0.45f : 1.0f;
+					o.rect(x0, y0, x1, y1, hot ? Color{ 0.22f, 0.27f, 0.36f } : Color{ 0.12f, 0.14f, 0.2f }, 0.9f * alpha * dim, 4);
+					o.frame(x0, y0, x1, y1, hot ? kHot : kEdge, 0.8f * alpha * dim, 4, 1);
 				}
 				float tx = x0 + 6;
 				if (!it.texture.empty() && icon(it.texture, x0 + 2, y0 + 2, x0 + h - 2, y1 - 2, alpha))
@@ -440,7 +459,7 @@ namespace oc4::render
 				const Theme::Button* look = themed && m_theme.loaded() ? m_theme.button(it.style) : nullptr;
 				const size_t st = !it.enabled ? 3 : hot ? 1 : 0;
 				Color colour = it.interactive && hot && !look ? kHot : kText;
-				float a = alpha;
+				float a = it.kind == Kind::Edit && !it.enabled ? 0.45f * alpha : alpha;
 				if (look && look->coloured)
 				{
 					colour = look->text[st];
@@ -602,8 +621,11 @@ namespace oc4::render
 			case Kind::Flag:
 			{
 				// A player's flag, as the original's by the minimap (68 by 250, most below the
-				// screen): a banner from a crossbar on its pole, in the player's colour with the
+				// screen): its era's flag model waving, drawn by the window; where it cannot be, a
+				// banner from a crossbar on its pole, in the player's colour with the
 				// civilization's flag picture over it.
+				if (leaderhead && leaderhead(it))
+					break;
 				const float s = w / 68.0f, px = x0 + w / 2;
 				const Color wood{ 0.33f, 0.2f, 0.1f }, brass{ 0.76f, 0.64f, 0.4f }, shade{ 0, 0, 0 };
 				o.rect(px - 1.5f * s, y0 + 14 * s, px + 1.5f * s, y1, wood, alpha, 0);
