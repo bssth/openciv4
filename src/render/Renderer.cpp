@@ -757,7 +757,7 @@ float4 PSOverlay(Out p) : SV_Target
 		ci.rasterizer_state.enable_depth_clip = true;
 		ci.depth_stencil_state.enable_depth_test = key.zTest;
 		ci.depth_stencil_state.enable_depth_write = key.zWrite;
-		ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+		ci.depth_stencil_state.compare_op = key.zAlways ? SDL_GPU_COMPAREOP_ALWAYS : SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
 		SDL_GPUColorTargetDescription target{};
 		target.format = colorFormat();
 		auto& b = target.blend_state;
@@ -788,6 +788,8 @@ float4 PSOverlay(Out p) : SV_Target
 		key.dst = int(toSdl(m.alphaBlend ? m.dstBlend : scene::Blend::InvSrcAlpha));
 		key.zTest = m.zTest;
 		key.zWrite = !particles && m.zWrite && (!blended(m) || m.alphaTest || m.blendWritesDepth);
+		if (!m.zTest && m.zWriteUntested && key.zWrite)
+			key.zTest = key.zAlways = true;
 		key.cull = particles ? int(scene::Cull::None) : int(m.cull);
 		return pipeline(key);
 	}
@@ -1324,6 +1326,14 @@ float4 PSOverlay(Out p) : SV_Target
 		std::ranges::stable_sort(ground, std::greater<>(), &Deferred::distance);
 		for (const auto& d : ground)
 			drawMesh(*d.mesh, m_deferredMaterials[d.material], m_deferredWorlds[d.world], d.teamColor, d.onGround, d.unitLight);
+	}
+
+	void Renderer::drawBlendedNow()
+	{
+		std::ranges::stable_sort(m_deferred, std::greater<>(), &Deferred::distance);
+		for (const auto& d : m_deferred)
+			drawMesh(*d.mesh, m_deferredMaterials[d.material], m_deferredWorlds[d.world], d.teamColor, d.onGround, d.unitLight);
+		m_deferred.clear();
 	}
 
 	void Renderer::endFrame()
