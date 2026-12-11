@@ -741,6 +741,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			float phase = 0;
 			// A unit's figure: placed every frame, as it grows with the camera's distance.
 			bool figure = false;
+			bool mech = false; // ... of a mechanized unit
 			Vec3 anchor, offset;
 			float yaw = 0, scale = 1;
 			bool onGround = false; // heights over the terrain (roads)
@@ -757,6 +758,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			int figureIndex = 0;
 			int role = 0; // 0 a figure of the formation, 1 its great general, 2 its siege tower
 			Vec3 step;
+			float battleYaw = std::numeric_limits<float>::quiet_NaN(); // turned to as it steps (ships)
 			Vec3 soundAt; // where its sounds come from (plot units)
 			int work = -1;       // at work: UnitView::work
 			int damage = 0;      // its damage state: 0 none, 1..4 the model's damage layers
@@ -1633,18 +1635,37 @@ float4 PSWater(WaterOut i) : SV_Target
 					const std::string name = toLowerAscii(lm.model.nodes[i].name);
 					if (!name.starts_with("treecut") && !name.starts_with("cuttree"))
 						continue;
+					// (the shape itself marked "CutTree": below)
+					if (std::ranges::any_of(lm.model.cutShapes, [&](const auto& s) { return s.node == int(i); }))
+						continue;
 					Bounds b;
+					bool hiddenSphere = false;
 					for (const auto& item : lm.model.items)
 						for (int n = item.node; n >= 0; n = lm.model.nodes[size_t(n)].parent)
 							if (n == int(i))
 							{
+								// (a sphere the model hides clears nothing: seen in Wine, the modern
+								// pasture's, 152 units and hidden, leaves the jungle round its fence)
+								// (its own flag: the "TreeCut" node above it was hidden here, to keep it undrawn)
+								if (lm.model.nodes[size_t(item.node)].hidden)
+								{
+									hiddenSphere = true;
+									break;
+								}
 								for (const auto& v : item.vertices)
 									b.add(lm.bindWorld[size_t(item.node)].point(v.position));
 								break;
 							}
+					if (b.empty() && hiddenSphere)
+						continue;
 					const Vec3 c = lm.bindWorld[i].translation;
 					lm.treeCuts.push_back({ c, b.empty() ? 10.0f : std::max(b.max.x - b.min.x, b.max.y - b.min.y) / 2 });
 				}
+				// (a shape marked "CutTree" is not drawn and has no item: its own sphere. The deer's,
+				// elephant's, fur's and the plantation's are such, 53 to 77 units; they counted as 10)
+				for (const auto& s : lm.model.cutShapes)
+					if (s.node >= 0 && size_t(s.node) < lm.bindWorld.size() && !s.hidden)
+						lm.treeCuts.push_back({ lm.bindWorld[size_t(s.node)].point(s.center), s.radius * lm.bindWorld[size_t(s.node)].scale });
 				// The model's pieces (trees, houses) hang below the first node with more than one
 				// child: wrappers above it ("Scene Root" in another root) do not count.
 				const auto& nodes = lm.model.nodes;
@@ -3361,6 +3382,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					Instance inst;
 					inst.model = lm;
 					inst.figure = true;
+					inst.mech = u.mech;
 					inst.anchor = center;
 					inst.offset = { ox * c - oy * s, ox * s + oy * c, 0 };
 					inst.yaw = yaw;
@@ -3410,7 +3432,26 @@ float4 PSWater(WaterOut i) : SV_Target
 					// are; the attackers run up to them, each figure to the one across (to close to fight
 					// hand to hand, a little short of its plot), or, when every round is ranged (both
 					// shoot), half way; to one giving itself up, half way.
-					if (u.battle >= 0 && size_t(u.battle) < map.battles.size() && u.attacking && role != 1)
+					// At sea, as the original shows it (Wine, films cb19 trireme against galley and
+					// cb21 battleship against destroyer, measured against the shore): the defender
+					// stays where it lies and turns; the attacker sails 0.8 of a plot up to it and lies
+					// alongside, on its right about 0.3 of a plot off, both turned the way of the
+					// attack and some 18 degrees more to its right.
+					if (u.sea && u.battle >= 0 && size_t(u.battle) < map.battles.size() && role == 0)
+					{
+						const BattleView& b = map.battles[size_t(u.battle)];
+						Vec3 d{ float(b.defenderX - b.attackerX), float(b.defenderY - b.attackerY), 0 };
+						if (map.wrapX && std::abs(d.x) > float(map.width) / 2)
+							d.x -= std::copysign(float(map.width), d.x);
+						if (const float len = length(d); len > 0)
+						{
+							d = d * (1 / len);
+							const Vec3 right{ d.y, -d.x, 0 };
+							inst.step = u.attacking ? (d * 0.8f + right * 0.3f) * S() : Vec3{};
+							inst.battleYaw = std::atan2(d.y, d.x) - 0.3f + std::numbers::pi_v<float> / 2;
+						}
+					}
+					else if (u.battle >= 0 && size_t(u.battle) < map.battles.size() && u.attacking && role != 1)
 					{
 						const BattleView& b = map.battles[size_t(u.battle)];
 						Vec3 d{ float(b.defenderX - b.attackerX) * S(), float(b.defenderY - b.attackerY) * S(), 0 };
@@ -4572,8 +4613,14 @@ float4 PSWater(WaterOut i) : SV_Target
 				// (a settler founding a city: until its founding is done; without one, gone)
 				if (inst.foundAt >= 0 && (!inst.model->found || time - inst.foundAt > inst.model->found->duration()))
 					continue;
+				// (a ship turns where it lies: its place off the shore is not turned with it)
+				float battleTurn = 0;
 				if (battle.fighting)
+				{
 					anchor = anchor + inst.step * battle.step;
+					if (!std::isnan(inst.battleYaw))
+						battleTurn = std::remainder(inst.battleYaw - yaw, 2 * std::numbers::pi_v<float>) * battle.step;
+				}
 				float lift = 0;
 				const bool flying = inst.figure && flight(inst, anchor, yaw, lift);
 				if (motion)
@@ -4590,6 +4637,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					continue;
 				// A unit's figure (and what it carries) in the units' own light, as the original's.
 				renderer.setUnitLight(inst.figure);
+				renderer.setMechLight(inst.figure && inst.mech);
 				const LoadedModel& lm = *inst.model;
 				Affine place = inst.place;
 				if (inst.figure)
@@ -4598,7 +4646,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					const Vec3 offset{ inst.offset.x * c - inst.offset.y * s, inst.offset.x * s + inst.offset.y * c, 0 };
 					Vec3 at = anchor + offset * std::min(zoom, 1.6f);
 					at.z = ground(at.x, at.y) + lift;
-					place = placement(at, yaw, inst.scale * zoom);
+					place = placement(at, yaw + battleTurn, inst.scale * zoom);
 					if (!lm.bounds.empty())
 					{
 						// (as round as the figure is tall, a quarter of it: its weapons stick out of its bounds)
@@ -4765,6 +4813,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				drawEffects(inst, world, visible);
 			}
 			renderer.setUnitLight(false);
+			renderer.setMechLight(false);
 		}
 	};
 

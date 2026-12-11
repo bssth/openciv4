@@ -85,6 +85,17 @@ namespace oc4::scene
 		// texture in decal 0; the decal's alpha reveals the player colour. Mech
 		// units put a damage atlas there instead, windowed by animated UVs.
 		bool baseIsTeamColor = false;
+		// Mech units (TCiv4Mech* shaders, Civ4Mech.fx): the base map is the detail slot's, and its
+		// alpha shows the player colour under it (BlendTextureAlpha with the team colour); opaque.
+		bool mechTeamColor = false;
+		// TCiv4SkinningGloss, TCiv4MechShaderGloss: the environment map (the glow slot) through
+		// the gloss map, added to the lit colour (Civ4SkinningTeamColor.fx, Civ4Mech.fx).
+		bool envGloss = false;
+		// A NiTextureEffect environment map on the mesh's node (sphere mapped): envMap added to
+		// the lit colour, through glossMap where the mesh has a gloss map (the ICBM's metal).
+		bool envSphere = false;
+		std::string glossMap;
+		bool mechUnlit = false; // TCiv4MechNonShader: fixed-function stages that never take the lighting
 		std::string decalTexture;
 		UvTransform decalUv;
 		TexClamp decalClamp = TexClamp::WrapWrap;
@@ -216,6 +227,10 @@ namespace oc4::scene
 		std::unordered_map<std::string, std::vector<int>> nodesByName; // duplicates in graph order
 		std::vector<DrawItem> items;
 		Bounds bounds; // bind pose
+		// The shapes that only say where trees go ("CutTree" in their extra data, never drawn):
+		// their node and their bounding sphere (the data's centre and radius).
+		struct CutShape { int node = -1; Vec3 center; float radius = 0; bool hidden = false; };
+		std::vector<CutShape> cutShapes;
 		size_t hiddenNodes = 0;
 		size_t particleSystems = 0;
 		std::vector<ParticleSystem> particles;
