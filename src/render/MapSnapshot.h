@@ -100,6 +100,8 @@ namespace oc4::render
 		float x = 0, y = 0, yaw = 0, scale = 1;
 		bool standing = false; // (a node: stands on the ground as a house, not laid on it as crops)
 		float cut = 0; // trees within this many plots of it go (bCutTrees, fCenterCut); 0: none
+		std::string contourNode;  // (szForceContourNode: the node of the piece drawn as contour geometry, unlit)
+		bool partOfBonus = false; // (bIsPartOfBonus: it is the plot's resource, whose own model is then not drawn)
 	};
 
 	// A generic house of the city LSystem (CIV4CityLSystem.xml): one node of a NIF that
@@ -170,6 +172,7 @@ namespace oc4::render
 		// warlord: beside the formation, it strikes with it and falls with its last), and, an
 		// attacker the game core gave a siege tower (walls, a city attack bonus), the tower before it.
 		int leader = -1, siegeTower = -1;
+		bool mech = false;       // a mechanized unit (CvUnitInfo::isMechUnit): lit by the mech units' light
 		int count = 1;           // units on the plot
 		float health = 1;
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
@@ -201,6 +204,7 @@ namespace oc4::render
 		int actionX = -1, actionY = -1;
 		std::string actionEffect;
 		bool air = false; // a plane: its missions are flown to their plot and back
+		bool sea = false; // a ship: in a battle both ships come alongside each other
 		// The flag's medallions: one a unit seen on the plot (up to 7), its state as
 		// Medallions.kfm's (1 can move, 2 cannot, 3 white: not selected, 4 moved, can go on).
 		std::vector<uint8_t> medallions;
