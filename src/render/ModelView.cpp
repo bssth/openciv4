@@ -101,8 +101,16 @@ namespace oc4::render
 								clips.push_back({ a.kfFile, a.eventCode, std::move(s) });
 							}
 			if (clips.empty() && !m_layered)
-				if (anim::Sequence own = anim::Sequence::embedded(m_file, m_model); own.channelCount() > 0)
+			{
+				// (a scene with a camera of its own is a movie, a religion's founding: it plays once,
+				// as its controllers say, and holds its last picture, as the original's does, seen in
+				// Wine, wine-films/fm-rl01-confucianism-hold36: the camera comes close and stays)
+				bool movie = false;
+				for (const auto& b : m_file->blocks)
+					movie = movie || dynamic_cast<const nif::NiCamera*>(b.get()) != nullptr;
+				if (anim::Sequence own = anim::Sequence::embedded(m_file, m_model, movie); own.channelCount() > 0)
 					clips.push_back({ "embedded", 0, std::move(own) });
+			}
 			m_player = anim::Player(std::move(clips), std::move(anims));
 			if (!m_player.clips().empty())
 			{
@@ -126,6 +134,66 @@ namespace oc4::render
 							m_frustumFar = cam->frustumFar > m_frustumNear ? cam->frustumFar : m_frustumNear * 10000;
 							break;
 						}
+			// (its bloom: the lights "BloomFactors" and "BloomColorChannelMix" carry the shader's
+			// settings, "GSC:g_f3BloomFactors=diffuse" in their extra data, as diffuse times dimmer:
+			// in Con_Found.nif (0, 0.22, 1) x 3.16 and (0.9, 0.9, 1) x 2, Civ4Bloom.fx's defaults)
+			// (its own lights, as a leaderhead's: those its nodes hold in their effects lists, point
+			// lights as Direct3D has them, not the two that carry the bloom's settings)
+			if (m_cameraNode >= 0)
+			{
+				std::vector<nif::Ref> held;
+				for (size_t b = 0; b < m_file->blocks.size(); ++b)
+					if (const auto* node = m_file->get<nif::NiNode>(nif::Ref(b)))
+						for (const nif::Ref e : node->effects)
+							if (std::find(held.begin(), held.end(), e) == held.end())
+								held.push_back(e);
+				for (const nif::Ref r : held)
+				{
+					const auto* light = m_file->get<nif::NiLight>(r);
+					if (!light || !light->switchState || light->name.starts_with("Bloom"))
+						continue;
+					m_lightsAmbient = m_lightsAmbient + Vec3{ light->ambient.r * light->dimmer, light->ambient.g * light->dimmer, light->ambient.b * light->dimmer };
+					if (m_file->typeOf(r) != "NiPointLight")
+						continue;
+					for (size_t i = 0; i < m_model.nodes.size(); ++i)
+						if (m_model.nodes[i].block == r)
+							m_lights.push_back({ int(i), { light->diffuse.r * light->dimmer, light->diffuse.g * light->dimmer, light->diffuse.b * light->dimmer } });
+				}
+			}
+			if (m_cameraNode >= 0)
+			{
+				const auto bind = m_model.worldTransforms(m_model.bindLocals());
+				const Vec3 centre = m_model.bounds.empty() ? Vec3{} : (m_model.bounds.min + m_model.bounds.max) * 0.5f;
+				ViewLight sceneLight;
+				bool key = false;
+				for (size_t i = 0; i < m_model.nodes.size() && i < bind.size(); ++i)
+					if (const auto* light = m_file->get<nif::NiLight>(m_model.nodes[i].block))
+					{
+						std::string name = m_model.nodes[i].name;
+						std::ranges::transform(name, name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+						const Vec3 colour{ light->diffuse.r * light->dimmer, light->diffuse.g * light->dimmer, light->diffuse.b * light->dimmer };
+						if (name.find("key_diffuse") != std::string::npos)
+						{
+							sceneLight.direction = normalize(centre - bind[i].translation);
+							sceneLight.color = colour;
+							key = true;
+						}
+						else if (name.find("ambient") != std::string::npos)
+							sceneLight.ambient = colour;
+					}
+				if (key)
+					m_sceneLight = sceneLight;
+			}
+			if (m_cameraNode >= 0)
+				for (const auto& block : m_file->blocks)
+					if (const auto* light = dynamic_cast<const nif::NiLight*>(block.get()))
+					{
+						const Vec3 value{ light->diffuse.r * light->dimmer, light->diffuse.g * light->dimmer, light->diffuse.b * light->dimmer };
+						if (light->name == "BloomFactors")
+							m_bloom = true, m_bloomFactors = value;
+						else if (light->name == "BloomColorChannelMix")
+							m_bloom = true, m_bloomMix = value;
+					}
 			m_particles = Particles(m_model, 7);
 			m_gpu = renderer.upload(m_model, assets, *at, decal);
 		}
@@ -188,7 +256,10 @@ namespace oc4::render
 					if (!item.skinned)
 					{
 						if (item.node >= 0 && size_t(item.node) < world.size())
+						{
 							m_frame.add(world[size_t(item.node)].point(vx.position));
+							m_framePoints.push_back(world[size_t(item.node)].point(vx.position));
+						}
 						continue;
 					}
 					Vec3 p{};
@@ -196,6 +267,7 @@ namespace oc4::render
 						if (vx.weights[k] && vx.bones[k] < item.bones.size() && size_t(item.bones[vx.bones[k]]) < world.size())
 							p = p + (world[size_t(item.bones[vx.bones[k]])] * item.skinToBone[vx.bones[k]]).point(vx.position) * (float(vx.weights[k]) / 255.0f);
 					m_frame.add(p);
+					m_framePoints.push_back(p);
 				}
 			}
 			if (m_frame.empty())
@@ -220,12 +292,21 @@ namespace oc4::render
 			XMStoreFloat4x4(&m, view * proj);
 			ViewLight light;
 			light.direction = normalize(forward + Vec3{ 0.3f, 0.2f, -0.5f });
+			if (m_sceneLight)
+				light = *m_sceneLight;
 			m_renderer.beginView(m_target, width, height, std::span<const float, 16>(&m._11, 16), eye, light, { 0, 0, 0 }, 0.0f);
+			if (!m_lights.empty())
+			{
+				std::vector<PointLight> lights;
+				for (const SceneLight& l : m_lights)
+					lights.push_back({ world[size_t(l.node)].translation, l.color });
+				m_renderer.setFixedLights(lights, m_lightsAmbient);
+			}
 			std::vector<scene::Material> materials;
 			materials.reserve(m_model.items.size());
 			for (const auto& item : m_model.items)
 				materials.push_back(anim::animatedMaterial(item, pose));
-			m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials);
+			m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials, m_teamColor);
 			const Vec3 right = normalize(cross(forward, up));
 			for (size_t i = 0; i < m_particles.systems(); ++i)
 			{
@@ -235,6 +316,8 @@ namespace oc4::render
 					m_renderer.drawParticles(*m_gpu, i, m_particles.material(i), std::move(quads));
 			}
 			m_renderer.endView();
+			if (m_bloom)
+				return m_renderer.bloom(m_target, m_bloomFactors, m_bloomMix);
 			return m_renderer.targetImage(m_target);
 		}
 		const Bounds& b = m_frame;
@@ -260,7 +343,7 @@ namespace oc4::render
 			materials.reserve(m_model.items.size());
 			for (const auto& item : m_model.items)
 				materials.push_back(anim::animatedMaterial(item, pose));
-			m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials);
+			m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials, m_teamColor);
 			m_renderer.endView();
 			return m_renderer.targetImage(m_target);
 		}
@@ -268,20 +351,30 @@ namespace oc4::render
 		const float radius = b.empty() ? 50.0f : std::max(length(b.max - b.min) * 0.5f, 1.0f);
 		const float fov = 0.5f, aspect = float(width) / float(height);
 		const float yaw = m_zRotation * std::numbers::pi_v<float> / 180, pitch = -m_xRotation * std::numbers::pi_v<float> / 180;
-		const Vec3 back{ std::sin(yaw) * std::cos(pitch), -std::cos(yaw) * std::cos(pitch), std::sin(pitch) };
+		// (turned the way the original turns it: seen in Wine, the selected settler's portrait at
+		// 30 degrees shows his left side, the bag on his back to the picture's left)
+		const Vec3 back{ -std::sin(yaw) * std::cos(pitch), -std::cos(yaw) * std::cos(pitch), std::sin(pitch) };
 		// (as near as its box's corners all stay in the picture, a little room round it)
 		const float tanV = std::tan(fov / 2), tanH = tanV * aspect;
 		const Vec3 viewRight = normalize(cross(Vec3{ -back.x, -back.y, -back.z }, Vec3{ 0, 0, 1 })), viewUp = cross(viewRight, Vec3{ -back.x, -back.y, -back.z });
 		float distance = radius * 0.2f;
-		if (!b.empty())
+		// (the model's own points where it has them, its box's corners else: a figure fills the
+		// box as the original's does; seen in Wine, the selected settler stands 0.93 of the
+		// portrait's height, where the box's corners kept him at 0.73)
+		const auto fit = [&](Vec3 c) {
+			const Vec3 d = c - centre;
+			const float z = dot(d, back);
+			distance = std::max({ distance, std::abs(dot(d, viewRight)) / tanH + z, std::abs(dot(d, viewUp)) / tanV + z });
+		};
+		if (!m_framePoints.empty())
+			for (const Vec3& c : m_framePoints)
+				fit(c);
+		else if (!b.empty())
 			for (int k = 0; k < 8; ++k)
-			{
-				const Vec3 c{ k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z };
-				const Vec3 d = c - centre;
-				const float z = dot(d, back);
-				distance = std::max({ distance, std::abs(dot(d, viewRight)) / tanH + z, std::abs(dot(d, viewUp)) / tanV + z });
-			}
-		distance = distance * 1.08f / m_scale;
+				fit({ k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z });
+		// (round a box's corners a little room; its own points to the picture's edge: the settler's
+		// 0.93 of the height in Wine, his staff's ends not at equal distances from the middle)
+		distance = distance * (m_framePoints.empty() ? 1.08f : 1.0f) / m_scale;
 		const Vec3 eye = centre + back * distance;
 		const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(eye.x, eye.y, eye.z, 1), XMVectorSet(centre.x, centre.y, centre.z, 1), XMVectorSet(0, 0, 1, 0));
 		const XMMATRIX proj = XMMatrixPerspectiveFovRH(fov, aspect, std::max(distance - radius * 2, distance * 0.01f), distance + radius * 2);
@@ -294,7 +387,7 @@ namespace oc4::render
 		materials.reserve(m_model.items.size());
 		for (const auto& item : m_model.items)
 			materials.push_back(anim::animatedMaterial(item, pose));
-		m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials);
+		m_renderer.draw(*m_gpu, world, m_model.visibility(pose.hidden), materials, m_teamColor);
 		const Vec3 forward = normalize(centre - eye), right = normalize(cross(forward, Vec3{ 0, 0, 1 })), up = cross(right, forward);
 		for (size_t i = 0; i < m_particles.systems(); ++i)
 		{
