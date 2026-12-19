@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -100,21 +101,24 @@ namespace oc4::render
 		float x = 0, y = 0, yaw = 0, scale = 1;
 		bool standing = false; // (a node: stands on the ground as a house, not laid on it as crops)
 		float cut = 0; // trees within this many plots of it go (bCutTrees, fCenterCut); 0: none
+		std::string contourNode;  // (szForceContourNode: the node of the piece drawn as contour geometry, unlit)
+		bool partOfBonus = false; // (bIsPartOfBonus: it is the plot's resource, whose own model is then not drawn)
 	};
 
 	// A generic house of the city LSystem (CIV4CityLSystem.xml): one node of a NIF that
 	// holds a set of them ("1x1_01"), covering width x height lots of the city's layout.
 	struct CityHouseArt
 	{
-		std::string nif, node;
+		std::string nif, node; // (no node: the whole model)
 		int width = 1, height = 1;
 	};
 
 	// Walls built around a city (the LSystem's WallBuilder): posts, and wall pieces 1, 2 and
-	// 4 posts' distances long ("%1" in the name is 01, 02, 04), a gate.
+	// 4 posts' distances long ("%1" in the name is 01, 02, 04). No gate: the art defines have no
+	// gate mask, and the original under Wine draws none in any era (#123).
 	struct CityWallView
 	{
-		std::string post, wall, gate;
+		std::string post, wall;
 	};
 
 	// A building the city shows (CvCity::getVisibleBuildings) with the lots its art takes.
@@ -143,6 +147,8 @@ namespace oc4::render
 		int16_t terrain = -1, feature = -1, owner = -1;
 		int16_t improvement = -1, bonus = -1, route = -1; // (the resource as the active team knows it)
 		uint8_t yields[3]{}; // food, production, commerce (YieldTypes) of a plot the active team has seen
+		bool cityWorkable = false; // the selected city can work this plot
+		bool worked = false; // a citizen works it, as the active team sees (CvPlot::isVisibleWorked)
 		uint8_t featureVariety = 0;
 		bool water = false, hills = false, peak = false;
 		bool revealed = true, visible = true; // to the active team
@@ -165,16 +171,36 @@ namespace oc4::render
 		int direction = 4; // DirectionTypes the unit faces (south)
 		std::vector<MoveStep> moveSteps; // the plots it walked through since the last snapshot, in order
 		float moveSeconds = 0; // how long the walk through them takes (0: as long as their plots make it)
-		std::vector<int> models; // one per figure of the formation, into MapSnapshot::models
+		std::vector<int> models; // one per figure of the formation still alive, into MapSnapshot::models
+		int formation = 1;       // the formation's figures at full health
+		// Where each of them stands (CIV4FormationInfos.xml: the formation for the unit's entity
+		// event, its type and its number of figures): x to the right, y back, in half plots; the
+		// way it faces (radians, pi: ahead). Empty: no formation fits.
+		struct Spot
+		{
+			float x = 0, y = 0, facing = 3.14159265f;
+		};
+		std::vector<Spot> spots;
+		std::optional<Spot> leaderSpot, towerSpot; // (with spots: the formation's general and siege tower)
 		// More figures, into MapSnapshot::models (none: -1): the great general leading it (its era's
 		// warlord: beside the formation, it strikes with it and falls with its last), and, an
 		// attacker the game core gave a siege tower (walls, a city attack bonus), the tower before it.
 		int leader = -1, siegeTower = -1;
+		bool mech = false;       // a mechanized unit (CvUnitInfo::isMechUnit): lit by the mech units' light
 		int count = 1;           // units on the plot
+		// The plot's other units, under the shown one (the original draws only its centre unit):
+		// they are on the plot when one of them is shown, not where they were last seen.
+		struct Hidden
+		{
+			int owner = -1, id = -1;
+			bool resting = false;
+		};
+		std::vector<Hidden> hidden;
 		float health = 1;
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
 		std::string button; // the shown unit's button art (the unit layer's icons)
 		bool selected = false;   // the player has selected units there
+		bool enemy = false;      // an enemy in the active team's land (the red ring under it: the enemy glow)
 		bool promotionReady = false; // enough experience and at least one promotion it can take
 		// ... and how the head of them can move (the selection ring's dots): 2 it has not moved
 		// yet, 1 it has but can go on, 0 it cannot; -1 another player's.
@@ -201,6 +227,11 @@ namespace oc4::render
 		int actionX = -1, actionY = -1;
 		std::string actionEffect;
 		bool air = false; // a plane: its missions are flown to their plot and back
+		// How high it idles over its plot, world units (a plot is 180): a plane's GlobalDefines
+		// AIR_IDLE_HEIGHT, unless its art acts as a land unit (bActAsLand: the tactical nuke stands
+		// on the ground); 0 for the rest.
+		float idleHeight = 0;
+		bool sea = false; // a ship: in a battle both ships come alongside each other
 		// The flag's medallions: one a unit seen on the plot (up to 7), its state as
 		// Medallions.kfm's (1 can move, 2 cannot, 3 white: not selected, 4 moved, can go on).
 		std::vector<uint8_t> medallions;
@@ -213,9 +244,12 @@ namespace oc4::render
 	// of 20 slices lasts 5.1 s there).
 	constexpr float kBattleSliceSeconds = 0.25f;
 	constexpr int kBattleSetupSlices = 4, kBattleRoundSlices = 6;
-	// The attackers run up while the battle is set up (its first slices), to fight hand to hand this
-	// far across (in plots: a little short of the defenders' places, as the original's stop).
-	constexpr float kBattleRunUp = float(kBattleSetupSlices) * kBattleSliceSeconds, kBattleCloseIn = 0.7f;
+	// The attackers run up at the start of the battle's setup (its first slices: CvUnit.cpp's
+	// BATTLE_TURNS_SETUP), in 0.45 s, then wait for the first round; to fight hand to hand this far
+	// across (in plots: a little short of the defenders' places, as the original's stop). Seen in
+	// Wine, the films of backlog #133 (cb01, cb02, cb03, No Combat Zoom on): the attackers reach
+	// their foes 0.4 to 0.5 s after they set off; they took the whole second of the setup here.
+	constexpr float kBattleRunUp = 0.45f, kBattleCloseIn = 0.7f;
 	struct BattleRoundView
 	{
 		bool ranged = false;
@@ -255,6 +289,10 @@ namespace oc4::render
 		std::vector<CityWallView> walls;
 		int generics = 0;
 		int houseSet = -1; // into MapSnapshot::houseSets
+		int paving = -1;   // into MapSnapshot::cityHouses: the paving of its lots in pairs (2x2), for its era
+		// The effects the game core shows over it (CvCity::getVisibleEffects: an occupied city's
+		// fire, an angry one's smoke, an unhealthy one's fumes, fireworks): CIV4EffectInfos types.
+		std::vector<std::string> effects;
 	};
 
 	struct MapSnapshot
@@ -266,8 +304,14 @@ namespace oc4::render
 		// 7, white, or for the selected units how they can move; into models.
 		int flagMedallions = -1;
 		struct { float x = -0.667f, y = 0; } flagOffset; // GlobalDefines, relative to half a plot
+		// Each unit's figure's scale with the single unit graphics option on (GlobalDefines'
+		// SINGLE_UNIT_GFX_EXTRA_SCALE), else 1.
+		float singleUnitScale = 1;
 		// CIV4DetailManager's FLAG_SCALE: camera distance, model scale multiplier.
 		std::vector<std::pair<float, float>> flagScale{ { 700, 0.6f }, { 1500, 0.7f }, { 3000, 0.9f }, { 5000, 1.2f } };
+		// CIV4DetailManager's UNIT_SCALE: camera distance, the units' figures' scale multiplier (they
+		// grow as the camera moves away; GlobalDefines' ALLOW_UNIT_SCALE_ADJUST_ON_ZOOM).
+		std::vector<std::pair<float, float>> unitScale{ { 700, 1.0f }, { 1500, 1.3f }, { 3000, 1.6f }, { 5000, 2.0f } };
 		// A unit's health bar (CIV4DetailManager's UNIT_HEALTH_BILLBOARD_* by camera distance): its
 		// scale (how thick it is), its height over the ground, and how far from the plot's middle
 		// towards the camera it stands (less: behind it).
@@ -277,7 +321,10 @@ namespace oc4::render
 		int hillTerrain = -1, peakTerrain = -1; // graphical terrains drawn over hills and peaks
 		std::vector<FeatureArt> features; // by FeatureTypes
 		std::vector<int> improvements, bonuses; // by ImprovementTypes / BonusTypes: into models, -1 none
+		std::vector<uint8_t> improvementsByRiver; // by ImprovementTypes: 1 for one that needs a river beside it (bRequiresRiverSide: the watermill), whose model stands at the river
 		std::vector<std::string> bonusButtons;  // by BonusTypes: their button art (the resource layer's icons)
+		std::array<std::vector<std::string>, 3> yieldIcons; // each yield's stack textures, by count minus one
+		int maxYieldStack = 5;
 		std::vector<RouteArt> routes;
 		std::vector<RiverArt> rivers;
 		std::vector<ModelArt> models;      // referenced by units, cities, improvements and bonuses
@@ -291,17 +338,20 @@ namespace oc4::render
 			// to what it aims at, fSpeed world units a second (a plot is 180), then its explosion)
 			bool projectile = false;
 			float speed = 0;
+			// (effects: how much faster than its own time it plays, fUpdateRate)
+			float rate = 1;
 		};
 		std::vector<Attachable> attachables;
-		// The Great Wall (a building that is an area border obstacle): along the edges of the
-		// plots of its owner on its city's landmass that face land of others, its segments
-		// (ART_GREAT_WALL_SEGMENT) and posts at the corners (ART_GREAT_WALL_POST).
-		struct WallEdge
+		// The Great Wall (a building that is an area border obstacle) as the engine laid it when it
+		// was built: lines along plot edges, by their corners (a plot's corner x, y is its
+		// south-west one), a closed loop or pieces that end at the coast. Drawn with segments
+		// (ART_GREAT_WALL_SEGMENT) and towers (ART_GREAT_WALL_POST) along them.
+		struct WallChain
 		{
-			int x = 0, y = 0;
-			uint8_t side = 0; // 0 north, 1 east, 2 south, 3 west
+			bool closed = false;
+			std::vector<std::array<int, 2>> corners;
 		};
-		std::vector<WallEdge> greatWall;
+		std::vector<WallChain> greatWall;
 		Attachable greatWallSegment, greatWallPost;
 		// Bridges where a route crosses a river between two plots (ROUTE_BRIDGE; RAILROAD_BRIDGE
 		// where both have railroads, route type railroadRoute).
@@ -316,6 +366,7 @@ namespace oc4::render
 		// What the plot LSystem lays out on plots (PlotView::layout): farms.
 		std::vector<std::vector<PlotPiece>> plotLayouts;
 		float cityLayoutSize = 0.72f, cityTwist = -0.7853982f;
+		float cityTreeCut = 1.0f; // CITY_TREECUT_SCALE: the trees in a circle so many plots across round a city's middle go
 
 		// The map. World units as the game's (PLOT_SIZE per plot); heights of hills and peaks
 		// in plots (CvLandscapeInfo).
@@ -338,11 +389,25 @@ namespace oc4::render
 		// tilts between, in degrees below the horizon: the lower one at the closest zoom, the upper
 		// one (straight down) from the smallest of the farthest zooms out.
 		float cameraFov = 42, cameraMinDistance = 700, cameraStartDistance = 2200, cameraTopDistance = 7000, cameraCityDistance = 3500;
+		// The globe view (CIV4DetailManager): DF_GLOBE_TERRAIN's last key, the camera distance past
+		// which the globe view is up (the map's own ground gone); DF_GLOBE_MORPH's keys, from which
+		// distance the flat map bends into the globe, all round at that share of the camera's
+		// farthest distance ("%CAMERA_MAX_DISTANCE*0.97").
+		float globeDistance = 6400, globeMorphFrom = 6400, globeMorphTo = 0.97f;
+		// The world view's clouds (ART_GLOBEVIEW_CLOUDS's picture, GLOBE_SKY_HEIGHT over the ground) and
+		// how strong they are by the camera's distance (DF_SKY).
+		std::string cloudTexture;
+		float cloudHeight = 65;
+		std::vector<std::pair<float, float>> skyFade{ { 6000.0f, 0.0f }, { 6400.0f, 1.0f } };
 		float cameraTravelDistance = 3000; // (CAMERA_MAX_TRAVEL_DISTANCE: farther, the camera jumps instead of gliding)
 		float cameraLowerPitch = 28, cameraUpperPitch = 90;
 		std::vector<PlotView> plots; // x + y * width
 		std::vector<PlayerView> players;
 		std::vector<UnitView> units;
+		// Units that walked into a stack since the last snapshot (not its shown unit): the original's
+		// walk in over the shown unit and are gone when they are there. Drawn for their walk only (their
+		// moveSteps), with no flag, ring or health bar.
+		std::vector<UnitView> walkers;
 		std::vector<BattleView> battles;
 		std::vector<CityView> cities;
 		int turn = 0;
@@ -350,9 +415,10 @@ namespace oc4::render
 
 		const PlotView* plot(int x, int y) const
 		{
-			if (wrapX)
+			// (most are on the map: the divisions only for those that are not)
+			if (wrapX && (x < 0 || x >= width))
 				x = (x % width + width) % width;
-			if (wrapY)
+			if (wrapY && (y < 0 || y >= height))
 				y = (y % height + height) % height;
 			if (x < 0 || y < 0 || x >= width || y >= height)
 				return nullptr;

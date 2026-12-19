@@ -5,11 +5,13 @@
 #include "CvDLLButtonPopup.h"
 #include "CvDLLWidgetData.h"
 #include "CvMap.h"
+#include "CvMessageControl.h"
 #include "CvPlayerAI.h"
 #include "CvPlot.h"
 #include "CvPopupInfo.h"
 #include "CvPopupReturn.h"
 #include "CvSelectionGroup.h"
+#include "CvSelectionGroupAI.h"
 #include "CvTalkingHeadMessage.h"
 #include "CvUnit.h"
 
@@ -29,6 +31,8 @@ namespace py = pybind11;
 
 namespace oc4::host
 {
+	constexpr int kMenuExtra = 31003; // (the button of menuExtra: none of the game's has such a number)
+
 	namespace
 	{
 		CvUnit* unitOf(const IDInfo& info)
@@ -145,13 +149,27 @@ namespace oc4::host
 	CvUnit* Interface::getHeadSelectedUnit()
 	{
 		// Units that died since are dropped on the way.
+		CvUnit* first = nullptr;
 		while (CLLNode<IDInfo>* n = m_selection.head())
 		{
-			if (CvUnit* u = unitOf(n->m_data))
-				return u;
+			if ((first = unitOf(n->m_data)))
+				break;
 			m_selection.deleteNode(n);
 		}
-		return nullptr;
+		// A selection that is a whole group of several has that group's head at its head (the
+		// group's order: CvSelectionGroup::addUnit, by AI_groupFirstVal). Seen in Wine (backlog
+		// #113): after Alt or Select All on a stack the head is one of its Workers.
+		if (first && m_selection.getLength() > 1)
+			if (CvSelectionGroup* group = first->getGroup(); group && group->getNumUnits() == m_selection.getLength())
+			{
+				bool whole = true;
+				for (CLLNode<IDInfo>* n = group->headUnitNode(); n && whole; n = group->nextUnitNode(n))
+					whole = unitOf(n->m_data) && selected(unitOf(n->m_data));
+				if (whole)
+					if (CvUnit* head = group->getHeadUnit())
+						return head;
+			}
+		return first;
 	}
 
 	CvUnit* Interface::getSelectionUnit(int iIndex)
@@ -165,8 +183,16 @@ namespace oc4::host
 
 	CvPlot* Interface::getSelectionPlot()
 	{
+		// (cities selected, as next/previous city leaves them: the first city's plot)
+		if (CvCity* city = getHeadSelectedCity())
+			return city->plot();
 		CvUnit* head = getHeadSelectedUnit();
 		return head ? head->plot() : nullptr;
+	}
+
+	CvPlot* Interface::getLookAtPlot()
+	{
+		return cameraX >= 0 ? GC.getMap().plot(cameraX, cameraY) : nullptr;
 	}
 
 	bool Interface::soundPlace(const NiPoint3& point, std::optional<Sounds::Place>& place)
@@ -202,7 +228,8 @@ namespace oc4::host
 	}
 
 	// A message to a player, as the original engine takes it: into the player's messages (the
-	// turn log, saved with the game; not one only to be shown), and for the active player on
+	// turn log, saved with the game; not one only to be shown; an open log shows it at once, as
+	// Wine's does: testgames/shots/combatlog/pics/r2-event.png), and for the active player on
 	// the screen for its length in seconds (EVENT_MESSAGE_TIME if none), its sound played.
 	void Interface::addMessage(PlayerTypes ePlayer, bool /*bForce*/, int iLength, CvWString szString, LPCTSTR pszSound,
 		InterfaceMessageTypes eType, LPCSTR pszIcon, ColorTypes eFlashColor, int iFlashX, int iFlashY, bool bShowOffScreenArrows,
@@ -211,13 +238,21 @@ namespace oc4::host
 		if (ePlayer < 0 || ePlayer >= GC.getMAX_PLAYERS())
 			return;
 		if (eType != MESSAGE_TYPE_DISPLAY_ONLY)
+		{
 			CvPlayerAI::getPlayerNonInl(ePlayer).addMessage(CvTalkingHeadMessage(GC.getGame().getGameTurn(), iLength, szString.c_str(), pszSound, eType,
 				pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows));
+			dirtyTurnLog(ePlayer);
+		}
 		if (ePlayer != GC.getGame().getActivePlayer())
 			return;
-		show(szString.c_str(), iLength);
+		// (a length under 0, the game core's for a message the player sees elsewhere: in the log
+		// only, never on the screen. CvTeam::announceTechToPlayers gives "You have discovered X!"
+		// -1 when the tech's window shows, CvCity::doFoundMessage "X has been founded." always; in
+		// Wine both are in the Event Log and neither on the screen: testgames/shots/msgtime)
+		if (!noEventMessages && iLength >= 0)
+			show(szString.c_str(), iLength, eFlashColor, { pszIcon ? pszIcon : "", {}, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows });
 		if (sounds && pszSound && *pszSound)
-			sounds->play(pszSound);
+			sounds->play(pszSound, std::nullopt, true);
 	}
 
 	void Interface::addCombatMessage(PlayerTypes ePlayer, CvWString szString)
@@ -225,6 +260,43 @@ namespace oc4::host
 		if (ePlayer >= 0 && ePlayer < GC.getMAX_PLAYERS())
 			CvPlayerAI::getPlayerNonInl(ePlayer).addMessage(CvTalkingHeadMessage(GC.getGame().getGameTurn(), GC.getEVENT_MESSAGE_TIME(), szString.c_str(),
 				nullptr, MESSAGE_TYPE_COMBAT_MESSAGE));
+		dirtyTurnLog(ePlayer);
+	}
+
+	void Interface::chat(PlayerTypes from, ChatTargetTypes target, const CvWString& text)
+	{
+		// (seen in Wine, testgames/shots/chatsend: "hi" said to all in a game of one human is in that
+		// player's Chat Log as "Julius Caesar> hi" and on the screen as "[Julius Caesar to all]:  hi",
+		// both in the sender's colour; the recipients by the target: all humans, the sender's team's,
+		// or that player, the sender too, as ChatTargetTypes has them)
+		if (from < 0 || from >= GC.getMAX_PLAYERS() || text.empty())
+			return;
+		const CvPlayerAI& sender = CvPlayerAI::getPlayerNonInl(from);
+		for (int p = 0; p < GC.getMAX_PLAYERS(); ++p)
+		{
+			const CvPlayerAI& to = CvPlayerAI::getPlayerNonInl(PlayerTypes(p));
+			if (!to.isAlive() || !to.isHuman())
+				continue;
+			const bool gets = p == from || target == CHATTARGET_ALL || (target == CHATTARGET_TEAM && to.getTeam() == sender.getTeam()) || target == p;
+			if (!gets)
+				continue;
+			CvTalkingHeadMessage m(GC.getGame().getGameTurn(), GC.getEVENT_MESSAGE_TIME(), text.c_str(), nullptr, MESSAGE_TYPE_CHAT);
+			m.setFromPlayer(from);
+			m.setTarget(target);
+			CvPlayerAI::getPlayerNonInl(PlayerTypes(p)).addMessage(m);
+			dirtyTurnLog(PlayerTypes(p));
+		}
+		if (GC.getGame().getActivePlayer() == NO_PLAYER || (from != GC.getGame().getActivePlayer() && target != CHATTARGET_ALL &&
+			!(target == CHATTARGET_TEAM && CvPlayerAI::getPlayerNonInl(GC.getGame().getActivePlayer()).getTeam() == sender.getTeam()) && target != GC.getGame().getActivePlayer()))
+			return;
+		const CvWString whom = target == CHATTARGET_ALL ? gDLL->getText("TXT_KEY_SYSTEM_ALL") : target == CHATTARGET_TEAM ? gDLL->getText("TXT_KEY_SYSTEM_TEAM")
+			: target >= 0 ? CvWString(CvPlayerAI::getPlayerNonInl(PlayerTypes(target)).getName()) : CvWString();
+		const CvWString line = gDLL->getText("TXT_KEY_SYSTEM_CHAT_STRING", sender.getName(), whom.GetCString(), text.GetCString());
+		ColorTypes colour = NO_COLOR;
+		if (sender.getPlayerColor() != NO_PLAYERCOLOR)
+			colour = ColorTypes(GC.getPlayerColorInfo(sender.getPlayerColor()).getTextColorType());
+		if (!noEventMessages)
+			show(line.GetCString(), GC.getEVENT_MESSAGE_TIME(), colour);
 	}
 
 	void Interface::addQuestMessage(PlayerTypes ePlayer, CvWString szString, int /*iQuestId*/)
@@ -232,25 +304,80 @@ namespace oc4::host
 		if (ePlayer >= 0 && ePlayer < GC.getMAX_PLAYERS())
 			CvPlayerAI::getPlayerNonInl(ePlayer).addMessage(CvTalkingHeadMessage(GC.getGame().getGameTurn(), GC.getEVENT_MESSAGE_TIME(), szString.c_str(),
 				nullptr, MESSAGE_TYPE_QUEST));
+		dirtyTurnLog(ePlayer);
 	}
 
 	// (the messages of the last turn again, when a game is loaded: CvPlayer::showMissedMessages)
-	void Interface::showMessage(CvTalkingHeadMessage& msg) { show(msg.getDescription(), msg.getLength()); }
+	void Interface::showMessage(CvTalkingHeadMessage& msg)
+	{
+		if (!noEventMessages && msg.getLength() >= 0) // (as addMessage: one under 0 is the log's only)
+			show(msg.getDescription(), msg.getLength(), msg.getFlashColor(),
+				{ msg.getIcon().c_str(), {}, msg.getX(), msg.getY(), msg.getOffScreenArrows(), msg.getOnScreenArrows() });
+	}
 
 	void Interface::clearEventMessages()
 	{
 		std::lock_guard lock(m_shownMutex);
 		m_shown.clear();
+		m_places.clear();
+		m_waiting.clear();
 	}
 
-	void Interface::show(const std::wstring& text, int seconds)
+	// As the original: a message's line shows at once, in its flash colour (white if it has
+	// none; colours in its text stay), for its length in seconds, and goes at once; the newest
+	// six are shown, newest at the top, and one pushed out by newer ones does not come back.
+	void Interface::showPlace(MessagePlace place, std::chrono::steady_clock::time_point until) const
+	{
+		if (place.x < 0 || place.y < 0 || (!place.offScreen && !place.onScreen))
+			return;
+		std::erase_if(m_places, [&](const ShownPlace& p) { return p.place.x == place.x && p.place.y == place.y && p.place.icon == place.icon; });
+		m_places.push_back({ std::move(place), until });
+		while (m_places.size() > 64) // (our own limit)
+			m_places.pop_front();
+	}
+
+	std::vector<Interface::MessagePlace> Interface::messagePlaces() const
+	{
+		const auto now = std::chrono::steady_clock::now();
+		std::lock_guard lock(m_shownMutex);
+		std::erase_if(m_places, [&](const ShownPlace& p) { return p.until <= now; });
+		std::vector<MessagePlace> out;
+		for (const ShownPlace& p : m_places)
+			out.push_back(p.place);
+		return out;
+	}
+
+	void Interface::show(const std::wstring& text, int seconds, ColorTypes color, MessagePlace place)
 	{
 		if (text.empty())
 			return;
 		if (seconds <= 0)
 			seconds = GC.getEVENT_MESSAGE_TIME();
+		NiColorA colour(1, 1, 1, 1);
+		if (color > NO_COLOR && color < GC.getNumColorInfos())
+			colour = GC.getColorInfo(color).getColor();
+		place.color = colour;
 		std::lock_guard lock(m_shownMutex);
-		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(seconds, 1));
+		const auto now = std::chrono::steady_clock::now();
+		// (under a screen of its own that holds the input, a new tech's window: the line waits, and
+		// shows for its full time when the screen goes; the lines up already stay. Seen in Wine,
+		// testgames/shots/msgtime m1/m2: "Confucianism has been founded" only once Code of Laws'
+		// window is closed, the war lines from before shown under it. Other such screens (the
+		// advisors) are inferred to do the same.)
+		// (a script's screen queued and not up yet, a new tech's: CvEventManager.onTechAcquired
+		// queues showTechSplash before CvTeam::setHasTech founds the tech's religion, and Wine shows
+		// that line only once the window is gone)
+		const bool queued = !screensHoldInput && screenPopupQueued();
+		if (screensHoldInput || queued)
+		{
+			m_waiting.push_back({ Shown{ text, colour, now, 1 }, std::move(place), seconds, queued, now });
+			while (m_waiting.size() > kShownLines)
+				m_waiting.pop_front();
+			return;
+		}
+		std::erase_if(m_shown, [&](const Shown& s) { return s.until <= now; });
+		const auto until = now + std::chrono::seconds(std::max(seconds, 1));
+		showPlace(std::move(place), until);
 		// (the same one again while it is up, as a mod's weather has it plot after plot: one line,
 		// counted, moved to the newest)
 		int count = 1;
@@ -259,19 +386,78 @@ namespace oc4::host
 			count = same->count + 1;
 			m_shown.erase(same);
 		}
-		m_shown.push_back({ text, until, count });
-		while (m_shown.size() > 12) // (the oldest go first when many come at once)
+		m_shown.push_back({ text, colour, until, count });
+		while (m_shown.size() > kShownLines)
 			m_shown.pop_front();
+	}
+
+	bool Interface::isSpaceshipScreenUp() const
+	{
+		return spaceshipScreenUp && spaceshipScreenUp();
+	}
+
+	bool Interface::screenPopupQueued() const
+	{
+		for (const Queued& q : m_queued)
+			if (q.info && q.info->getButtonPopupType() == BUTTONPOPUP_PYTHON_SCREEN)
+				return true;
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active != NO_PLAYER)
+			for (const CvPopupInfo* p : CvPlayerAI::getPlayerNonInl(active).getPopups())
+				if (p && p->getButtonPopupType() == BUTTONPOPUP_PYTHON_SCREEN)
+					return true;
+		return false;
+	}
+
+	// The lines up stay while a popup or a screen that holds the input is up, and have the rest of
+	// their time when it goes. Seen in Wine: the war declarations (EVENT_MESSAGE_TIME, 10 s) go after
+	// 10 s with no window up (wine-films/ev), but stay the 30 s a tech's window or a religion's movie
+	// is up (wine-films/rl-*); "Confucianism has been founded" (EVENT_MESSAGE_TIME_LONG, 20 s) is
+	// there 36 s later when the question to convert was up for 22 of them (msgtime). The Event Log's
+	// window does not stop it (wine-films/ev). That every popup and advisor does is inferred.
+	void Interface::passMessageTime(bool stopped)
+	{
+		std::lock_guard lock(m_shownMutex);
+		const auto now = std::chrono::steady_clock::now();
+		if (stopped)
+			for (Shown& s : m_shown)
+				if (s.until > m_messageTime) // (one whose time was up before stays gone)
+					s.until += now - m_messageTime;
+		if (stopped)
+			for (ShownPlace& p : m_places)
+				if (p.until > m_messageTime)
+					p.until += now - m_messageTime;
+		m_messageTime = now;
 	}
 
 	std::vector<Interface::ShownMessage> Interface::shownMessages() const
 	{
 		const auto now = std::chrono::steady_clock::now();
 		std::lock_guard lock(m_shownMutex);
+		if (screensHoldInput)
+			for (Waiting& w : m_waiting)
+				w.forScreen = false; // (its screen is up: it goes when the screen does)
+		else if (!m_waiting.empty() && !screenQueued)
+		{
+			// (the next screen queued, the religion's movie after the tech's window: still waiting,
+			// as in Wine's wine-films/fm-rl01, where the line is not shown between the two)
+			// (one waiting for a screen that never came: after 3 s, as if it had)
+			const auto ready = [&](const Waiting& w) { return !w.forScreen || now - w.since > std::chrono::seconds(3); };
+			for (Waiting& w : m_waiting)
+				if (ready(w))
+				{
+					w.shown.until = now + std::chrono::seconds(std::max(w.seconds, 1));
+					showPlace(std::move(w.place), w.shown.until);
+					m_shown.push_back(std::move(w.shown));
+				}
+			std::erase_if(m_waiting, ready);
+			while (m_shown.size() > kShownLines)
+				m_shown.pop_front();
+		}
 		std::vector<ShownMessage> out;
-		for (const Shown& s : m_shown)
-			if (const float left = std::chrono::duration<float>(s.until - now).count(); left > 0)
-				out.push_back({ s.count > 1 ? s.text + L" (x" + std::to_wstring(s.count) + L")" : s.text, std::min(1.0f, left) }); // (the last second fades it)
+		for (auto s = m_shown.rbegin(); s != m_shown.rend(); ++s)
+			if (s->until > now)
+				out.push_back({ s->count > 1 ? s->text + L" (x" + std::to_wstring(s->count) + L")" : s->text, s->color });
 		return out;
 	}
 
@@ -292,6 +478,13 @@ namespace oc4::host
 		sounds->play(AudioScripts::Script3D, script, Sounds::Place{ float(pUnit->getX()) + 0.5f, float(pUnit->getY()) + 0.5f });
 	}
 
+	// One unit, never its whole group: the game core inserts a group unit by unit itself
+	// (CvGame::selectUnit), and with bGroup set it picks single units out of their groups: Ctrl's
+	// units of one type, Alt's units that can still move (CvGame::selectGroup), the hurt ones
+	// (CONTROL_SELECT_HEALTHY). bGroup makes the selection one group: the unit joins the head
+	// unit's group at once, as the original's (seen in Wine 2026-11-27, backlog #113: after Ctrl,
+	// Alt, Shift, Ctrl+Shift or a double click the selected units are one group, a unit the head
+	// was grouped with stays in it unselected, and one Shift-clicked off stays in the group).
 	void Interface::insertIntoSelectionList(CvUnit* pUnit, bool bClear, bool bToggle, bool bGroup, bool bSound, bool /*bMinimalChange*/)
 	{
 		if (bSound && (bClear || m_selection.getLength() == 0)) // (once for a group, inserted unit by unit)
@@ -305,24 +498,16 @@ namespace oc4::host
 				leaveInterfaceMode();
 			return;
 		}
-		const auto insert = [&](CvUnit* u) {
-			if (!selected(u))
-			{
-				m_selection.insertAtEnd(u->getIDInfo());
-				changed = true;
-			}
-			else if (bToggle)
-				removeFromSelectionList(u);
-		};
-		if (bGroup && pUnit->getGroup())
+		if (!selected(pUnit))
 		{
-			CvSelectionGroup* group = pUnit->getGroup();
-			for (CLLNode<IDInfo>* n = group->headUnitNode(); n; n = group->nextUnitNode(n))
-				if (CvUnit* u = unitOf(n->m_data))
-					insert(u);
+			m_selection.insertAtEnd(pUnit->getIDInfo());
+			changed = true;
+			if (const CvUnit* head = getHeadSelectedUnit(); bGroup && head && head != pUnit && head->getGroup() != pUnit->getGroup() &&
+				pUnit->getOwner() == GC.getGame().getActivePlayer() && head->getOwner() == pUnit->getOwner())
+				CvMessageControl::getInstance().sendJoinGroup(pUnit->getID(), head->getID());
 		}
-		else
-			insert(pUnit);
+		else if (bToggle)
+			removeFromSelectionList(pUnit);
 		m_lastSelected = pUnit;
 		selectionChanged();
 		if (changed)
@@ -347,9 +532,16 @@ namespace oc4::host
 		if (m_selection.getLength() > 0)
 			leaveInterfaceMode();
 		m_selection.clear();
-		for (int i = 0; pPlot && i < pPlot->getNumUnits(); ++i)
-			if (CvUnit* u = pPlot->getUnitByIndex(i); u && u->getOwner() == GC.getGame().getActivePlayer())
-				insertIntoSelectionList(u, false, false, false, false, false);
+		// (as the game core's CvGame::selectAll: Alt on the plot's unit, so the units there that can
+		// still move, one group; seen in Wine, backlog #113: the plot menu's Select All on a stack
+		// of 11 selects all 11 as one group)
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		CvUnit* unit = nullptr;
+		for (int i = 0; pPlot && i < pPlot->getNumUnits() && !unit; ++i)
+			if (CvUnit* u = pPlot->getUnitByIndex(i); u && u->getOwner() == me)
+				unit = u;
+		if (unit)
+			selectGroup(unit, false, false, true);
 	}
 
 	bool Interface::removeFromSelectionList(CvUnit* pUnit)
@@ -378,10 +570,30 @@ namespace oc4::host
 		return true;
 	}
 
+	// The selected units as a group, which the game core asks what they can do (CvGame::
+	// canHandleAction: the action buttons; the lead and load popups, the attack odds, the path).
+	// When they are the head unit's group, that group; otherwise a group of the selected units
+	// that belongs to no one, as the SDK expects the interface's list to be (CvSelectionGroup::
+	// addUnit and deleteUnitNode, isHuman and AI_compareStacks all allow for an ownerless group).
+	// With the head's group only, a Great General selected with a Chariot under it offered no
+	// Lead button: only the Chariot's group was asked.
 	CvSelectionGroup* Interface::getSelectionList()
 	{
 		CvUnit* head = getHeadSelectedUnit();
-		return head ? head->getGroup() : nullptr;
+		if (!head || mirrorsSelectionGroup())
+			return head ? head->getGroup() : nullptr;
+		if (!m_selectionGroup)
+		{
+			m_selectionGroup = std::make_shared<CvSelectionGroupAI>();
+			m_selectionGroup->init(FFreeList::INVALID_INDEX, NO_PLAYER);
+		}
+		CvSelectionGroup& list = *m_selectionGroup;
+		list.clearUnits();
+		list.addUnit(head, true);
+		for (CLLNode<IDInfo>* n = m_selection.head(); n; n = m_selection.next(n))
+			if (CvUnit* u = unitOf(n->m_data); u && u != head)
+				list.addUnit(u, true);
+		return &list;
 	}
 
 	bool Interface::canSelectionListFound()
@@ -390,9 +602,33 @@ namespace oc4::host
 		return head && head->getGroup() && head->getGroup()->canStartMission(MISSION_FOUND, -1, -1, head->plot(), true);
 	}
 
+	namespace
+	{
+		std::mutex g_entityEraMutex;
+		std::unordered_map<const void*, int> g_entityEras; // a unit's entity: the era it was made in (-1: no era change since: the owner's now)
+	}
+
 	void Entities::createUnitEntity(CvUnit* pUnit)
 	{
 		pUnit->setEntity(reinterpret_cast<CvEntity*>(pUnit));
+		// (the constructor makes it before the unit has an owner: its era is the one before the
+		// first era change after this, or the owner's now)
+		std::lock_guard lock(g_entityEraMutex);
+		g_entityEras[pUnit] = -1;
+	}
+
+	void Entities::updateGraphicEra(CvUnitEntity* pEntity, EraTypes eOldEra)
+	{
+		std::lock_guard lock(g_entityEraMutex);
+		if (const auto it = g_entityEras.find(pEntity); pEntity && eOldEra != NO_ERA && it != g_entityEras.end() && it->second < 0)
+			it->second = eOldEra;
+	}
+
+	int Entities::entityEra(const CvUnit& unit, int era)
+	{
+		std::lock_guard lock(g_entityEraMutex);
+		const auto it = g_entityEras.find(&unit);
+		return it != g_entityEras.end() && it->second >= 0 ? it->second : era;
 	}
 
 	bool Entities::IsSelected(const CvEntity* pEntity) const
@@ -401,6 +637,19 @@ namespace oc4::host
 	}
 
 	std::unordered_map<const void*, MissionTypes> Entities::s_missions;
+
+	namespace
+	{
+		// The units whose damage changed lately (MISSION_DAMAGE), when: a battle's collateral damage.
+		std::mutex g_damageMutex;
+		std::unordered_map<const CvUnit*, std::chrono::steady_clock::time_point> g_damaged;
+
+		void forgetDamage(const void* entity)
+		{
+			std::lock_guard lock(g_damageMutex);
+			g_damaged.erase(static_cast<const CvUnit*>(entity));
+		}
+	}
 
 	namespace
 	{
@@ -416,6 +665,11 @@ namespace oc4::host
 	void Entities::destroyEntity(CvEntity*& pEntity, bool)
 	{
 		s_missions.erase(pEntity);
+		{
+			std::lock_guard lock(g_entityEraMutex);
+			g_entityEras.erase(pEntity);
+		}
+		forgetDamage(pEntity);
 		{
 			std::lock_guard lock(g_movementMutex);
 			if (const auto* unit = reinterpret_cast<const CvUnit*>(pEntity))
@@ -443,6 +697,16 @@ namespace oc4::host
 			m.plots.erase(m.plots.begin(), m.plots.end() - 32);
 	}
 
+	namespace
+	{
+		std::atomic<bool> g_quickShownMoves{ false };
+	}
+
+	void Entities::setQuickShownMoves(bool on)
+	{
+		g_quickShownMoves = on;
+	}
+
 	void Entities::ExecuteMove(CvUnitEntity* pEntity, float, bool bCombat)
 	{
 		// CvSelectionGroup::groupMove's, once the group's moves this update are done: the original
@@ -453,7 +717,8 @@ namespace oc4::host
 		if (!unit || bCombat || unit->getOwner() < 0)
 			return;
 		const CvPlayer& owner = CvPlayerAI::getPlayerNonInl(unit->getOwner()); // (exported: GET_PLAYER inlines a static the Windows DLL does not export)
-		const float seconds = owner.isHuman() && owner.isOption(PLAYEROPTION_QUICK_MOVES) ? 0.5f : 1.0f;
+		// (the others' with OpenCiv4's Quick enemy moves too: their walk ends before the next shown move)
+		const float seconds = (owner.isHuman() && owner.isOption(PLAYEROPTION_QUICK_MOVES)) || (!owner.isHuman() && g_quickShownMoves) ? 0.5f : 1.0f;
 		std::lock_guard lock(g_movementMutex);
 		if (const auto it = g_movements.find(movementKey(unit->getIDInfo())); it != g_movements.end())
 			it->second.seconds = seconds;
@@ -486,13 +751,6 @@ namespace oc4::host
 		std::vector<Entities::Founding> g_foundings;
 	}
 
-	namespace
-	{
-		// The units whose damage changed lately (MISSION_DAMAGE), when: a battle's collateral damage.
-		std::mutex g_damageMutex;
-		std::unordered_map<const CvUnit*, std::chrono::steady_clock::time_point> g_damaged;
-	}
-
 	void Interface::setWorldBuilder(bool bTurnOn)
 	{
 		if (bTurnOn == m_worldBuilder)
@@ -505,6 +763,26 @@ namespace oc4::host
 		}
 		else
 			m_show = m_showBeforeWorldBuilder;
+		// Debug mode while the WorldBuilder is up: in the original (seen in Wine, BtS 3.19 + BUG + BULL, backlog
+		// #107) CyGame().isDebugMode() is 1 in the WorldBuilder and 0 again after it, so that every
+		// city's bar shows what it builds (CvCity::canBeSelected). The game core leaves the cache to
+		// the engine (CvGame::updateDebugModeCache, exported, true only with cheats or the
+		// WorldBuilder); turned on here, and off again on the way out if it was turned on here.
+		CvGame& game = GC.getGame();
+		if (bTurnOn)
+		{
+			game.updateDebugModeCache();
+			m_debugForWorldBuilder = !game.isDebugMode();
+			if (m_debugForWorldBuilder)
+				game.toggleDebugMode();
+		}
+		else
+		{
+			if (m_debugForWorldBuilder)
+				game.toggleDebugMode();
+			m_debugForWorldBuilder = false;
+			game.updateDebugModeCache();
+		}
 		m_dirty.set();
 		try
 		{
@@ -603,7 +881,7 @@ namespace oc4::host
 
 		std::chrono::steady_clock::time_point battleEnd(const Entities::Battle& b)
 		{
-			return b.start + std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds * float(b.slices)) + 500);
+			return b.start + std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds * float(b.slices + b.held)) + 500);
 		}
 	}
 
@@ -723,8 +1001,22 @@ namespace oc4::host
 		// (its length in the DLL's updates: the combat timer it set, as the mission time says at
 		// Utility::getSecsPerTurn's 1 second a turn)
 		b.slices = std::max(1, int(std::lround(def.getMissionTime() / 1.0f)));
+		// (a battle a lone figure loses, a vehicle's or a ship's, is shown a slice longer, its wreck
+		// standing still after its death clip: seen in Wine, the lengths against the slices planned,
+		// within 0.07 s in seven battles lost by formations (fm-cb01, cb02, cb03, cb05, cb11, cb12,
+		// cb16) and 0.14 to 0.20 s over in all four lost by one figure (fm-cb13 an armor, cb15 a tank,
+		// cb19 a trireme, cb20 a frigate); in cb15 the tank's fire stops at its clip's end, 9.73 s,
+		// and the battle ends at 9.97 s. The rule is inferred: the SDK's planBattle has no such turn.
+		// The game core's updates wait for it: see battleWait.)
+		for (int side = 0; side < BATTLE_UNIT_COUNT; ++side)
+			if (!b.rounds.empty() && b.rounds.back().alive[side] == 0 && b.rounds.front().alive[side] + b.rounds.front().killed[side] == 1)
+				b.held = 1;
 		b.start = std::chrono::steady_clock::now();
 		std::lock_guard lock(g_battleMutex);
+		// (its first update a slice from now, not at once: the timer's last one, which ends the battle
+		// and takes the dead away, then falls at its end, as in Wine, where a tank killed in a battle
+		// of 20 slices goes 5.2 s after the battle began (fm-cb15), not 19 slices after)
+		g_lastSlice = b.start;
 		b.serial = ++g_battleSerial;
 		g_battles.push_back(std::move(b));
 		if (std::getenv("OC4_PLAY_LOG"))
@@ -737,6 +1029,17 @@ namespace oc4::host
 		const auto now = std::chrono::steady_clock::now();
 		std::lock_guard lock(g_battleMutex);
 		std::erase_if(g_battles, [&](const Battle& b) { return now > battleEnd(b); });
+		// (a new battle's clock starts when it is first taken for drawing, not where the game core
+		// planned it: the rest of that game update, 0.04 to 0.1 s, would otherwise be gone from
+		// the run-up before its first frame. Seen in Wine, fm-cb02-axe-spear-hold30: the picture
+		// stands still about 0.2 s as the battle begins (4.93 to 5.13 s), then the attackers run
+		// up from where they stood; ours showed them 40% of the way in on the first frame)
+		for (Battle& b : g_battles)
+			if (!b.shown)
+			{
+				b.shown = true;
+				b.start = g_lastSlice = now;
+			}
 		return g_battles;
 	}
 
@@ -747,8 +1050,15 @@ namespace oc4::host
 		std::erase_if(g_battles, [&](const Battle& b) { return now > battleEnd(b); });
 		if (g_battles.empty())
 			return false;
-		if (now - g_lastSlice < std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds)))
+		const auto slice = std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds));
+		if (now - g_lastSlice < slice)
 			return true;
+		// (a battle shown longer: the game core's updates that end it, which take the dead unit
+		// away, wait until it is over as shown. Logged: it is gone after the update a slice
+		// before the planned end, about 4.85 s into a battle of 20 slices.)
+		for (const Battle& b : g_battles)
+			if (b.held > 0 && now >= b.start + slice * (b.slices - 1) && now < b.start + slice * (b.slices + b.held))
+				return true;
 		g_lastSlice = now;
 		return false;
 	}
@@ -763,6 +1073,14 @@ namespace oc4::host
 		return it->second == MISSION_FORTIFY || it->second == MISSION_SLEEP || it->second == MISSION_SENTRY || it->second == MISSION_HEAL;
 	}
 
+	int Entities::restingEvent(const CvUnit& unit)
+	{
+		if (!unit.isWaiting())
+			return -1;
+		const auto it = s_missions.find(&unit);
+		return it == s_missions.end() || it->second < 0 || it->second >= GC.getNumMissionInfos() ? -1 : int(GC.getMissionInfo(it->second).getEntityEvent());
+	}
+
 	// ---------------------------------------------------------------- cities
 
 	namespace
@@ -775,11 +1093,17 @@ namespace oc4::host
 		}
 	}
 
+	// The bits as the original sets them (asked in Wine with CyInterface().isDirty after each kind of
+	// selection, testgames/shots/adv-select). CityScreen_DIRTY_BIT only for the city screen itself: the
+	// main interface answers it by having the domestic advisor drawn anew, so a click on a city in the
+	// advisor's table would otherwise take away the table's sorting and the row a Shift click starts from.
 	void Interface::selectionChanged()
 	{
 		for (const InterfaceDirtyBits bit : { SelectionButtons_DIRTY_BIT, InfoPane_DIRTY_BIT, PlotListButtons_DIRTY_BIT, CitizenButtons_DIRTY_BIT,
-				 CityScreen_DIRTY_BIT, SelectionCamera_DIRTY_BIT, Help_DIRTY_BIT, MiscButtons_DIRTY_BIT })
+				 SelectionCamera_DIRTY_BIT, Help_DIRTY_BIT, MiscButtons_DIRTY_BIT, ColoredPlots_DIRTY_BIT })
 			m_dirty[bit] = true;
+		if (isCityScreenUp())
+			m_dirty[CityScreen_DIRTY_BIT] = true;
 	}
 
 	void Interface::cityScreenChanged(bool wasUp)
@@ -795,26 +1119,71 @@ namespace oc4::host
 		// and the city may have been selected already, by the first click of a double click on its
 		// bar, so the selection alone does not say they changed)
 		if (isCityScreenUp() != wasUp)
-			for (const InterfaceDirtyBits bit : { PercentButtons_DIRTY_BIT, ResearchButtons_DIRTY_BIT, GameData_DIRTY_BIT, Score_DIRTY_BIT, ColoredPlots_DIRTY_BIT })
+			for (const InterfaceDirtyBits bit : { CityScreen_DIRTY_BIT, PercentButtons_DIRTY_BIT, ResearchButtons_DIRTY_BIT, GameData_DIRTY_BIT, Score_DIRTY_BIT, ColoredPlots_DIRTY_BIT })
 				m_dirty[bit] = true;
 	}
 
 	void Interface::selectCity(CvCity* pNewValue, bool /*bTestProduction*/)
 	{
 		const bool wasUp = isCityScreenUp();
+		const bool same = wasUp && pNewValue && m_cities.getLength() == 1 && getHeadSelectedCity() == pNewValue;
 		if (wasUp)
 			m_citiesShown.push_back(getHeadSelectedCity()->getIDInfo());
 		m_cities.clear();
 		if (pNewValue)
 		{
 			leaveInterfaceMode(); // (as the original's: a city selected ends Go To)
+			// The selected units stay selected under the city's screen, as the original's (seen in
+			// Wine: CyInterface().selectCity with a warrior selected, its head still the warrior).
+			// They take no orders there: CvGame::canHandleAction refuses a unit's action while a
+			// city is selected, and the screen's clicks are the city's (main.cpp).
 			m_cities.insertAtEnd(pNewValue->getIDInfo());
 			m_cityScreen = true;
 			lookAtX = pNewValue->getX();
 			lookAtY = pNewValue->getY();
 		}
-		selectionChanged();
+		if (!same)
+			selectionChanged();
 		cityScreenChanged(wasUp);
+	}
+
+	void Interface::selectLookAtCity(bool bAdd)
+	{
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		const int x = cameraPlotX, y = cameraPlotY;
+		if (me == NO_PLAYER || x < 0 || y < 0)
+			return;
+		CvMap& map = GC.getMap();
+		const int width = map.getGridWidth(), height = map.getGridHeight();
+		const bool wrapX = map.isWrapX(), wrapY = map.isWrapY();
+		// (CvGameCoreUtils' plotDistance: the longer of the two steps and half the shorter)
+		const auto distance = [&](int cx, int cy) {
+			int dx = std::abs(cx - x), dy = std::abs(cy - y);
+			if (wrapX)
+				dx = std::min(dx, width - dx);
+			if (wrapY)
+				dy = std::min(dy, height - dy);
+			return std::max(dx, dy) + std::min(dx, dy) / 2;
+		};
+		CvCity* nearest = nullptr;
+		int best = 0;
+		int loop = 0;
+		const CvPlayer& player = CvPlayerAI::getPlayerNonInl(me);
+		for (CvCity* city = player.firstCity(&loop); city; city = player.nextCity(&loop))
+			if (const int d = distance(city->getX(), city->getY()); !nearest || d < best)
+			{
+				nearest = city;
+				best = d;
+			}
+		if (!nearest)
+			return;
+		if (bAdd)
+		{
+			clearSelectedCities();
+			addSelectedCity(nearest, false);
+		}
+		else
+			selectCity(nearest, false);
 	}
 
 	void Interface::addSelectedCity(CvCity* pNewValue, bool bToggle)
@@ -836,11 +1205,13 @@ namespace oc4::host
 	void Interface::clearSelectedCities()
 	{
 		const bool wasUp = isCityScreenUp();
+		const bool had = m_cities.getLength() > 0;
 		if (wasUp)
 			m_citiesShown.push_back(getHeadSelectedCity()->getIDInfo());
 		m_cities.clear();
 		m_cityScreen = false;
-		selectionChanged();
+		if (had)
+			selectionChanged();
 		cityScreenChanged(wasUp);
 	}
 
@@ -877,6 +1248,29 @@ namespace oc4::host
 		}
 	}
 
+	void Interface::lookAtCityBuilding(int iCity)
+	{
+		// As the original, seen in Wine (testgames/shots/wine-films/fm-rl01-confucianism-hold36,
+		// its camera log): as the movie's screen comes up the camera jumps from zoom 0.200 to 0.096
+		// (CyCamera.GetZoom), an eye distance of 5.1 plots (oc4-film.sh's table of the original's
+		// zooms), and the city shows at 17% of the view's width and 46% of its height (x 265 of
+		// 1600, y 415 of 900), left of the window. The look-at point that puts it there, 1 plot
+		// east and 0.4 north of the city, is measured on OpenCiv4's view at that distance (the
+		// look-at plot drawn at x 790, y 330; a plot east moves the city 480 px left, a plot
+		// north 210 px down), not documented.
+		constexpr float kDistance = 5.1f, kRight = 1.0f, kUp = 0.4f;
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || m_quietFocus)
+			return;
+		if (const CvCity* city = CvPlayerAI::getPlayerNonInl(active).getCity(iCity))
+		{
+			lookAtPointX = float(city->getX()) + 0.5f + kRight;
+			lookAtPointY = float(city->getY()) + 0.5f + kUp;
+			lookAtBattleZoom = false;
+			lookAtJumpDistance = kDistance;
+		}
+	}
+
 	bool Interface::canHandleAction(int iAction, CvPlot* pPlot, bool bTestVisible)
 	{
 		return iAction >= 0 && iAction < GC.getNumActionInfos() && GC.getGame().canHandleAction(iAction, pPlot, bTestVisible);
@@ -903,6 +1297,18 @@ namespace oc4::host
 			return;
 		}
 		m_queued.push_front({ pInfo, player, nullptr, true });
+	}
+
+	void Interface::showDetails(bool bPasswordOnly)
+	{
+		CvPopupInfo* const info = new CvPopupInfo(BUTTONPOPUP_DETAILS);
+		info->setOption1(bPasswordOnly); // (launchDetailsPopup: the civ's password alone, when it has none yet)
+		addPopup(info, GC.getGame().getActivePlayer(), true, false);
+	}
+
+	void Interface::showAdminDetails()
+	{
+		addPopup(new CvPopupInfo(BUTTONPOPUP_ADMIN), GC.getGame().getActivePlayer(), true, false);
 	}
 
 	bool Interface::isPopupQueued()
@@ -932,6 +1338,86 @@ namespace oc4::host
 			infos.push_back(m_popup->info);
 	}
 
+	void Interface::beforeReplaced()
+	{
+		m_lastSelectedId = m_lastSelected ? std::optional(m_lastSelected->getIDInfo()) : std::nullopt;
+		m_lastSelected = nullptr;
+		m_gotoPlot = nullptr; // (asked for again as the mouse moves)
+	}
+
+	void Interface::afterReplaced()
+	{
+		if (m_lastSelectedId)
+			m_lastSelected = unitOf(*m_lastSelectedId);
+		m_lastSelectedId.reset();
+		bool lost = false;
+		for (CLLNode<IDInfo>* n = m_selection.head(); n;)
+			if (unitOf(n->m_data))
+				n = m_selection.next(n);
+			else
+			{
+				n = m_selection.deleteNode(n);
+				lost = true;
+			}
+		const bool wasUp = m_cityScreen;
+		std::erase_if(m_citiesShown, [](const IDInfo& id) { return !cityOf(id); });
+		for (CLLNode<IDInfo>* n = m_cities.head(); n;)
+			if (const CvCity* c = cityOf(n->m_data); c && c->getOwner() == n->m_data.eOwner)
+				n = m_cities.next(n);
+			else
+				n = m_cities.deleteNode(n);
+		if (lost)
+		{
+			leaveInterfaceMode();
+			if (m_selection.getLength() == 0)
+				setCycleSelectionCounter(1); // (the next unit that waits for orders)
+		}
+		getHeadSelectedCity(); // (none left: its screen goes)
+		cityScreenChanged(wasUp);
+		m_dirty.set();
+	}
+
+	void Interface::endGame()
+	{
+		m_exiting = false;
+		{
+			std::lock_guard lock(m_shownMutex);
+			m_shown.clear();
+			m_places.clear();
+			m_waiting.clear();
+		}
+		m_minimapBase.clear();
+		m_selection.clear();
+		m_gotoPlot = nullptr;
+		m_lastSelected = nullptr;
+		m_endTurnMessage = m_hasMovedUnit = m_forcePopup = false;
+		m_endTurnCounter = m_cycleSelectionCounter = 0;
+		m_combatFocus = false;
+		m_focusAttacker.reset();
+		clearQueuedPopups();
+		closePopup();
+		m_quietFocus = false;
+		m_interfaceMode = INTERFACEMODE_SELECTION;
+		m_dirty.set();
+		m_show = INTERFACE_SHOW;
+		m_worldBuilder = false;
+		m_debugForWorldBuilder = false; // (the next game's core starts out of debug mode)
+		m_showBeforeWorldBuilder = INTERFACE_SHOW;
+		m_cities.clear();
+		m_citiesShown.clear();
+		m_cityScreen = false;
+		lookAtX = lookAtY = -1;
+		lookAtPointX = lookAtPointY = -1;
+		lookAtBattleZoom = false;
+		lookAtBattleDirX = 0;
+		releaseCamera = false;
+		mouseX = mouseY = -1;
+		mouseLeft = mouseRight = mouseOverMap = false;
+		techSplash = false;
+		turnLogRequest.store(TurnLog::None);
+		Entities::endGame();
+	}
+
 	void Interface::clearQueuedPopups()
 	{
 		for (const Queued& q : m_queued)
@@ -959,10 +1445,10 @@ namespace oc4::host
 		popupOf(pPopup)->okButton = bCreateOkButton;
 	}
 
-	void Interface::popupAddDDS(CvPopup* pPopup, const char* szIconFilename, int, int, CvWString szHelpText)
+	void Interface::popupAddDDS(CvPopup* pPopup, const char* szIconFilename, int iWidth, int iHeight, CvWString szHelpText)
 	{
 		if (pPopup && szIconFilename)
-			popupOf(pPopup)->items.push_back({ .kind = Popup::Item::Kind::Image, .help = szHelpText, .icon = szIconFilename });
+			popupOf(pPopup)->items.push_back({ .kind = Popup::Item::Kind::Image, .help = szHelpText, .icon = szIconFilename, .width = iWidth, .height = iHeight });
 	}
 
 	void Interface::popupAddSeparator(CvPopup* pPopup, int)
@@ -979,11 +1465,11 @@ namespace oc4::host
 	}
 
 	void Interface::popupAddGenericButton(CvPopup* pPopup, CvWString szText, const char* szIcon, int iButtonId, WidgetTypes eWidgetType, int iData1,
-		int iData2, bool bOption, PopupControlLayout, unsigned int)
+		int iData2, bool bOption, PopupControlLayout, unsigned int uiFlags)
 	{
 		if (!pPopup)
 			return;
-		Popup::Item b{ .kind = Popup::Item::Kind::Button, .text = szText, .icon = szIcon ? szIcon : "", .id = iButtonId };
+		Popup::Item b{ .kind = Popup::Item::Kind::Button, .text = szText, .icon = szIcon ? szIcon : "", .id = iButtonId, .flags = uiFlags };
 		b.widget.m_iData1 = iData1;
 		b.widget.m_iData2 = iData2;
 		b.widget.m_bOption = bOption;
@@ -1056,8 +1542,6 @@ namespace oc4::host
 		{
 			switch (type)
 			{
-			case BUTTONPOPUP_ADMIN:
-			case BUTTONPOPUP_ADMIN_PASSWORD:
 			case BUTTONPOPUP_DIPLOMACY:
 			case BUTTONPOPUP_ADDBUDDY:
 			case BUTTONPOPUP_FORCED_DISCONNECT:
@@ -1109,8 +1593,9 @@ namespace oc4::host
 			m_queued.push_front({ info, active });
 			next = m_queued.begin();
 		}
-		// (one wonder's movie after the other, each once the last is closed)
-		if (next->info && next->info->getButtonPopupType() == BUTTONPOPUP_PYTHON_SCREEN && screenUp && screenUp())
+		// (the game's queued popups wait while a screen of its own is up, or a talk is up or waiting, as the original's: a tech's splash first, a talk before the turn's popups)
+		if (next->info && (next->info->getButtonPopupType() == BUTTONPOPUP_PYTHON_SCREEN || !next->added) &&
+			((screenUp && screenUp()) || (diplomacyWaiting && diplomacyWaiting())))
 			return;
 		if (next->ready)
 		{
@@ -1142,6 +1627,15 @@ namespace oc4::host
 			closePopup(); // (the DLL found nothing to ask)
 			return;
 		}
+		if (type == BUTTONPOPUP_MAIN_MENU && menuExtra)
+			if (const std::wstring text = menuExtra(); !text.empty())
+			{
+				auto last = m_popup->items.end();
+				while (last != m_popup->items.begin() && std::prev(last)->kind != Popup::Item::Kind::Button)
+					--last;
+				m_popup->items.insert(last == m_popup->items.begin() ? last : std::prev(last),
+					Popup::Item{ .kind = Popup::Item::Kind::Button, .text = text, .id = kMenuExtra, .flags = DLL_FONT_CENTER_JUSTIFY });
+			}
 		popups.OnFocus(popup, *m_popup->info);
 		if (m_popup->cancelled)
 			closePopup();
@@ -1158,6 +1652,13 @@ namespace oc4::host
 		PopupAnswer a; // (OK: button 0)
 		if (const Popup::Item* clicked = at(item, Kind::Button))
 		{
+			if (clicked->id == kMenuExtra && p.info && p.info->getButtonPopupType() == BUTTONPOPUP_MAIN_MENU)
+			{
+				closePopup();
+				if (onMenuExtra)
+					onMenuExtra();
+				return;
+			}
 			a.button = clicked->id;
 			// The button's own action first (train this, research that), as a widget does.
 			if (clicked->widget.m_eWidgetType != WIDGET_GENERAL)
@@ -1272,6 +1773,35 @@ namespace oc4::host
 		{
 			lookAtX = p->getX();
 			lookAtY = p->getY();
+		}
+	}
+	void Entities::endGame()
+	{
+		s_missions.clear();
+		{
+			std::lock_guard lock(g_movementMutex);
+			g_movements.clear();
+		}
+		{
+			std::lock_guard lock(g_foundingMutex);
+			g_foundings.clear();
+		}
+		{
+			std::lock_guard lock(g_damageMutex);
+			g_damaged.clear();
+		}
+		{
+			std::lock_guard lock(g_siegeMutex);
+			g_siegeTowers.clear();
+		}
+		{
+			std::lock_guard lock(g_battleMutex);
+			g_battles.clear();
+			g_lastSlice = {};
+		}
+		{
+			std::lock_guard lock(g_actionMutex);
+			g_actions.clear();
 		}
 	}
 }

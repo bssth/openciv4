@@ -1,4 +1,6 @@
 ﻿#include "PythonHost.h"
+#include "Net.h"
+#include "Updates.h"
 
 #include "core/FileUtil.h"
 
@@ -49,6 +51,20 @@ namespace oc4::host
 			return PyString_FromStringAndSize(src.data(), Py_ssize_t(src.size()));
 		}
 
+		// (the main menu's notice of a newer release: Updates.h; "" none, or not asked yet)
+		PyObject* pyUpdateAvailable(PyObject*, PyObject*)
+		{
+			const std::string v = updateAvailable();
+			return PyString_FromStringAndSize(v.data(), Py_ssize_t(v.size()));
+		}
+
+		// (the version in the menu's corner; "" for a build from source)
+		PyObject* pyInstalledVersion(PyObject*, PyObject*)
+		{
+			const std::string& v = installedVersion();
+			return PyString_FromStringAndSize(v.data(), Py_ssize_t(v.size()));
+		}
+
 		PyObject* pyAllowDefaultImpl(PyObject*, PyObject*)
 		{
 			PythonHost::allowDefaultImpl();
@@ -59,6 +75,8 @@ namespace oc4::host
 			{ "find", pyFind, METH_VARARGS, "find(name) -> (filename, is_package) or None" },
 			{ "source", pySource, METH_VARARGS, "source(name) -> module source" },
 			{ "allow_default_impl", pyAllowDefaultImpl, METH_NOARGS, "let the DLL run its default implementation" },
+			{ "update_available", pyUpdateAvailable, METH_NOARGS, "update_available() -> a newer release's version, or ''" },
+			{ "installed_version", pyInstalledVersion, METH_NOARGS, "installed_version() -> this copy's release version, or ''" },
 			{ nullptr, nullptr, 0, nullptr },
 		};
 
@@ -94,6 +112,22 @@ sys.meta_path.append(_Oc4AssetImporter())
 if not hasattr(sys, 'argv'):
     sys.argv = ['']
 )py";
+
+#ifndef _WIN32
+		// Windows reads a file opened in text mode ('r') with its CRLF line ends as LF.
+		// Mods ship such files and rely on it: BUG's Domestic Advisor pickles its pages
+		// into UserSettings/CustomDomAdv/CustomDomAdv.txt with CRLF ends, and pickle.load
+		// fails on the '\r' elsewhere, so BUG fell back to its built-in pages.
+		constexpr const char* kTextModeOpen = R"py(
+import __builtin__
+def _oc4_text_open(name, mode='r', buffering=-1, _open=__builtin__.open):
+    if mode in ('r', 'rt'):
+        mode = 'rU'
+    return _open(name, mode, buffering)
+__builtin__.open = _oc4_text_open
+del _oc4_text_open
+)py";
+#endif
 
 		template <class T, class Convert>
 		bool toList(PyObject* o, std::vector<T>& out, Convert convert)
@@ -193,6 +227,7 @@ if not hasattr(sys, 'argv'):
 		m_home = pythonHome.string();
 		Py_NoSiteFlag = 1;
 		Py_IgnoreEnvironmentFlag = 1; // a PYTHONHASHSEED or PYTHONPATH of an installed Python would change dict order or modules
+		Py_DontWriteBytecodeFlag = 1; // no .pyc files into the program's own folder: in a Mac app they break its signature
 		Py_SetPythonHome(m_home.data());
 		Py_SetProgramName(const_cast<char*>("oc4core"));
 		Py_Initialize();
@@ -209,6 +244,10 @@ if not hasattr(sys, 'argv'):
 		PyRun_SimpleString("import sys, os\nsys.stdout = sys.__stdout__ = os.fdopen(1, 'w', 0)\nsys.stderr = sys.__stderr__ = os.fdopen(2, 'w', 0)\n");
 		if (PyRun_SimpleString(kImporter) != 0)
 			throw std::runtime_error("failed to install the asset importer");
+#ifndef _WIN32
+		if (PyRun_SimpleString(kTextModeOpen) != 0)
+			throw std::runtime_error("failed to install the text-mode open");
+#endif
 
 		// The DLL publishes its classes into CvPythonExtensions.
 		PyImport_AddModule("CvPythonExtensions");
@@ -320,12 +359,26 @@ if not hasattr(sys, 'argv'):
 
 	bool PythonHost::callFunction(const char* moduleName, const char* fxnName, void* fxnArg, long* result)
 	{
+		// (a multiplayer game: the host's answer for the options that bear on the game, Net::setOptions)
+		if (result && fxnArg && Net::get().active() && fxnName && std::string_view(fxnName) == "getOptionBOOL")
+		{
+			PyObject* args = static_cast<PyObject*>(fxnArg);
+			PyObject* list = PyTuple_Check(args) && PyTuple_Size(args) > 0 ? PyTuple_GetItem(args, 0) : nullptr;
+			PyObject* id = list && PyTuple_Check(list) && PyTuple_Size(list) > 0 ? PyTuple_GetItem(list, 0) : nullptr;
+			if (id && PyString_Check(id))
+				if (const std::optional<bool> all = Net::get().option(PyString_AsString(id)))
+				{
+					*result = *all;
+					Py_DECREF(args);
+					return true;
+				}
+		}
 		bool found = false;
 		PyObject* r = call(moduleName, fxnName, fxnArg, found);
 		if (!r)
 			return false;
-		// Always written, the way the original engine converts results (PyInt_AsLong):
-		// callbacks that fall off their end return None, which becomes -1, i.e. true.
+		// Always written: callbacks that fall off their end return None, which reads as -1,
+		// i.e. true.
 		// The DLL tests such results without initialising them (e.g. the PythonCanDoCity
 		// checks of event triggers), so leaving *result alone would read stack garbage.
 		const long v = PyInt_AsLong(r);

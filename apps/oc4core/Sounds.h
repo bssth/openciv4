@@ -37,9 +37,11 @@ namespace oc4::host
 		{
 			float x = 0, y = 0;
 		};
-		void play(AudioScripts::Table table, int script, std::optional<Place> place = std::nullopt);
+		// message: a message's sound (2D: every one plays, even the same at once); otherwise a
+		// general sound, which a message's same sound just started stands for.
+		void play(AudioScripts::Table table, int script, std::optional<Place> place = std::nullopt, bool message = false);
 		// By tag: AS2D_..., AS3D_... (either table).
-		void play(std::string_view tag, std::optional<Place> place = std::nullopt);
+		void play(std::string_view tag, std::optional<Place> place = std::nullopt, bool message = false);
 		// While set, what is asked for is not played (the game's thread, checking a popup that is
 		// up again: its script's focus sound is for when it comes up).
 		void setQuiet(bool quiet) { m_quiet = quiet; }
@@ -60,13 +62,26 @@ namespace oc4::host
 		// Any thread: the player's volumes, 0..1 (the options screen's: master, music, effects,
 		// speech, ambience, interface; a kind "no sound": 0).
 		static void setVolumes(const float volumes[6]);
+		// Any thread: the player's speakers (Mono: both sides the same), and their own music
+		// (the options' Custom Music Folder: its MP3 and WAV files instead of the era's
+		// soundtrack; empty: the soundtrack). A new folder ends the track playing.
+		static void setMono(bool mono);
+		static void setMusicFolder(const std::string& folder);
+		// Any thread: the map's own sounds on or off (a screen's enableWorldSounds: the original
+		// is silent under a religion's or wonder's movie). Off: no soundscape, and the sounds
+		// placed on the map (3D scripts) are not played; the interface's, the messages' and the
+		// screen's own (2D) still are.
+		static void setWorldSounds(bool on);
+		static bool worldSounds();
 
 		// The window's thread, each frame: where the camera looks (plot units) and from how far
 		// (plots), the active player's era (its type, "ERA_ANCIENT") for the soundtrack.
 		struct Listener
 		{
 			float x = 0, y = 0, distance = 9;
-			float closeness = 1; // 1 at the camera's closest zoom, 0 at its farthest
+			// The camera's zoom, 0 at its closest; 1 at 22454 (the farthest on the map where the
+			// original's ambience was measured by zoom), whatever this map's farthest is.
+			float zoom = 0;
 			// Where the camera is (plot units, its height too): a sound on the map is heard from
 			// there, as the original's listener is the camera.
 			float eyeX = 0, eyeY = 0, eyeZ = 9;
