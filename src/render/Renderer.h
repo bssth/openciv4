@@ -72,6 +72,7 @@ namespace oc4::render
 		uint32_t width = 0, height = 0, layers = 1, mips = 1;
 		TextureFormat format = TextureFormat::BGRA8;
 		bool coverage = false; // (the overlay's: one byte of coverage a pixel)
+		bool opaque = false;   // a model's texture with every texel's alpha 1 (its first level)
 	};
 
 	class GpuBuffer
@@ -110,6 +111,9 @@ namespace oc4::render
 			scene::Material material;
 			const GpuImage* texture = nullptr; // owned by the renderer's texture cache
 			const GpuImage* decal = nullptr;
+			bool solid = false; // nothing see-through in its texture and vertex colours: blended, it draws as not
+			bool envSphere = false; // leader[0] a node's environment map (sphere mapped), leader[3] the gloss map or none
+			bool envGloss = false; // leader[0] the environment map, leader[3] the gloss map: a unit's gloss shader
 			const GpuImage* leader[4]{}; // the leaders' shader's maps: environment, normals, specular, environment mask
 			int node = -1;
 			bool skinned = false;
@@ -142,6 +146,7 @@ cbuffer Frame : register(b0, UNIFORMS)
 	float3 unitLightDir;     float pad4; // the units' own light (flags bit 14): Art/Terrain/Lights/UnitLight.nif
 	float3 unitLightColor;   float pad5;
 	float3 unitAmbientLight; float pad6;
+	float3 mechLightDir;     float pad7; // the mech units' light (flags bit 19): Art/Terrain/Lights/mechlight.nif, the unit light's colours
 };
 
 // The globe view: the map wrapped round a sphere centred under the point looked at, its width
@@ -241,6 +246,8 @@ float distanceFog(float3 p)
 		// What draw lights the models with from now on: the units' own light (true; the original's
 		// Art/Terrain/Lights/UnitLight.nif, LIGHTING_UNITS) or the scene's (false, the default).
 		void setUnitLight(bool on) { m_unitLight = on; }
+		// (a mechanized unit's figure: the mech units' light on its meshes without a shader)
+		void setMechLight(bool on) { m_mechLight = on; }
 		// Draws the blended items of this frame's instances, back to front, then the particles.
 		void endFrame();
 		// Draws now the blended items laid on the ground (rivers' water, roads) queued so far, back
@@ -320,6 +327,19 @@ float distanceFog(float3 p)
 		// wrapping every wrapWidth (0: not).
 		void setGlobe(float x, float y, float radius, float wrapWidth) { m_globe[0] = x, m_globe[1] = y, m_globe[2] = radius, m_globe[3] = wrapWidth; }
 		bool globe() const { return m_globe[2] > 0; }
+		// Low resolution textures (the game's graphic option): every texture with mipmaps drawn
+		// from its half size level (the samplers' lowest level 1); from the next beginFrame.
+		void setLowResTextures(bool on) { m_lowResWanted = on; }
+		float minLod() const { return m_lowRes ? 1.0f : 0.0f; }
+		uint32_t samplerGeneration() const { return m_samplerGeneration; } // (changes with minLod)
+		// Anti-aliasing (the game's option): the main target drawn with this many samples a pixel
+		// (1, 2, 4, 8: as many as the device can), resolved into it at the end of each pass; from
+		// the next beginFrame. The views (setView) are drawn with one.
+		void setSamples(uint32_t samples) { m_samplesWanted = std::max(1u, samples); }
+		uint32_t samples() const { return m_samples; }
+		// The samples of the pass drawn now (a pipeline for it must have as many).
+		uint32_t passSamples() const { return (!m_target.color || m_target.color == m_color->texture) ? m_samples : 1; }
+		static SDL_GPUSampleCount sampleCount(uint32_t samples);
 		// Row-major view-projection of the current frame (p_clip = M * p).
 		const float* viewProjection() const { return m_viewProj; }
 		// Cached by asset key; null when missing or unsupported (recorded in stats).
@@ -340,10 +360,12 @@ float distanceFog(float3 p)
 			int src = 0, dst = 0;
 			bool zTest = true, zWrite = true;
 			int cull = 0;
+			uint32_t samples = 1;
 			auto operator<=>(const PipelineKey&) const = default;
 		};
 
 		void createTargets();
+		void createSampleTargets();
 		void createPipelines();
 		SDL_GPUGraphicsPipeline* pipeline(const PipelineKey& key);
 		SDL_GPUGraphicsPipeline* modelPipeline(const scene::Material& m, bool particles = false);
@@ -362,7 +384,7 @@ float distanceFog(float3 p)
 		Rows rowsOf(SDL_GPUTextureFormat format, uint32_t width, uint32_t height) const;
 		using Share = BufferShare;
 		Share share(SDL_GPUBufferUsageFlags usage, const void* data, uint32_t bytes);
-		void drawMesh(const GpuModel::Mesh& mesh, const scene::Material& material, std::span<const Affine> world, Vec3 teamColor, bool onGround, bool unitLight);
+		void drawMesh(const GpuModel::Mesh& mesh, const scene::Material& material, std::span<const Affine> world, Vec3 teamColor, bool onGround, uint8_t unitLight);
 		void bindModelTextures(const GpuImage* base, const GpuImage* decal, const scene::Material& m, const GpuImage* const* leader);
 		SDL_GPUSampler* sampler(int clamp) const { return m_samplers[clamp]; }
 
@@ -371,6 +393,8 @@ float distanceFog(float3 p)
 		uint32_t m_width = 0, m_height = 0;
 		SDL_GPUTextureFormat m_depthFormat = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
 		std::shared_ptr<GpuImage> m_color, m_depth;
+		std::shared_ptr<GpuImage> m_msColor, m_msDepth; // (anti-aliasing: the main target's samples, resolved into m_color)
+		uint32_t m_samples = 1, m_samplesWanted = 1, m_samplesAsked = 1;
 
 		SDL_GPUCommandBuffer* m_cmd = nullptr;
 		std::deque<SDL_GPUFence*> m_unshown; // pictures sent to the graphics card for no window to show (present)
@@ -388,6 +412,9 @@ float distanceFog(float3 p)
 		std::map<PipelineKey, SDL_GPUGraphicsPipeline*> m_pipelines;
 		SDL_GPUSampler* m_samplers[4]{}; // by scene::TexClamp
 		SDL_GPUSampler* m_trilinearSamplers[4]{}; // the same without anisotropy
+		bool m_lowRes = false, m_lowResWanted = false;
+		uint32_t m_samplerGeneration = 0;
+		void makeSamplers();
 		SDL_GPUSampler* m_linearClamp = nullptr;
 		std::shared_ptr<GpuImage> m_white, m_noHeights, m_noPlots;
 		SDL_GPUTransferBuffer* m_stage = nullptr; // (stage()'s area, and how much of it is used)
@@ -402,7 +429,7 @@ float distanceFog(float3 p)
 		std::map<std::string, std::shared_ptr<GpuImage>> m_textures; // by asset key
 
 		Camera m_camera;
-		float m_frame[56]{}; // the frame constants pushed with each pass
+		float m_frame[60]{}; // the frame constants pushed with each pass
 		float m_viewProj[16]{};
 		float m_globe[4]{};
 		bool m_inView = false;        // between beginView and endView
@@ -411,6 +438,7 @@ float distanceFog(float3 p)
 		bool m_viewOnNothing = false; // ... a view on nothing: what is not blended covers it (alpha 1)
 		bool m_viewAlphaTwice = false; // ... its blended items' alpha counted twice (beginView)
 		bool m_unitLight = false;     // setUnitLight
+		bool m_mechLight = false;     // setMechLight
 		Vec3 m_viewEye;
 
 		// Blended items of the current frame, drawn by endFrame.
@@ -422,7 +450,7 @@ float distanceFog(float3 p)
 			size_t material; // into m_deferredMaterials
 			Vec3 teamColor;
 			bool onGround;
-			bool unitLight;
+			uint8_t unitLight; // 1 the units' light, 2 a mechanized unit's
 		};
 		std::vector<Deferred> m_deferred;
 		struct ParticleDraw
