@@ -125,7 +125,7 @@ def _draw():
 		_setupPanel(screen, 'CGBackdrop', '__setupBackdrop', 0, 0, W, H)
 		_customPage(screen, W, H)
 		return
-	screen.addPanel('MenuTitleBar', u'', u'', True, False, 0, 0, W, 56, _cpe.PanelStyles.PANEL_STYLE_TOPBAR)
+	screen.addOwnPanel('MenuTitleBar', u'', u'', True, False, 0, 0, W, 56, _cpe.PanelStyles.PANEL_STYLE_TOPBAR)
 	screen.setLabel('MenuTitle', 'Background', u'<font=4b>' + _state['title'] + u'</font>', 1 << 2, W / 2, 14, 0,
 		_cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	screen.setLabel('MenuVersion', 'Background', u'<font=1>openciv4 - temporary menu</font>', 1 << 1, W - 12, H - 24, 0,
@@ -133,9 +133,24 @@ def _draw():
 	{'main': _mainPage, 'new': _newPage, 'load': _loadPage, 'multi': _multiPage, 'mods': _modsPage}[_state['page']](screen, W, H)
 
 
+def _openingMenu():
+	"""The opening menu the options chose (CyUserProfile.getMainMenu: CIV4MainMenus.xml), or None."""
+	try:
+		gc = _gc()
+		i = int(_cpe.CyUserProfile().getMainMenu())
+		if 0 <= i < gc.getNumMainMenus():
+			return gc.getMainMenus(i)
+	except Exception:
+		pass
+	return None
+
+
 def _background():
+	"""The chosen opening menu's loading picture (the original shows its 3D scene), else BtS's."""
 	afm = _cpe.CyArtFileMgr()
-	for tag in ('MAINMENU_LOAD_BTS', 'MAINMENU_LOAD'):
+	menu = _openingMenu()
+	tags = ((menu.getLoading(),) if menu else ()) + ('MAINMENU_LOAD_BTS', 'MAINMENU_LOAD')
+	for tag in tags:
 		try:
 			info = afm.getInterfaceArtInfo(tag)
 			if info and info.getPath():
@@ -143,6 +158,15 @@ def _background():
 		except Exception:
 			pass
 	return ''
+
+
+def soundtrack():
+	"""The chosen opening menu's music (its 2D sound script), for the host."""
+	menu = _openingMenu()
+	try:
+		return str(menu.getSoundtrack()) if menu and menu.getSoundtrack() else 'AS2D_OPENING_MENU'
+	except Exception:
+		return 'AS2D_OPENING_MENU'
 
 
 def _button(screen, name, text, x, y, w, h=40):
@@ -154,7 +178,7 @@ def _mainPage(screen, W, H):
 	w, h = 360, 406
 	x, y = (W - w) / 2, (H - h) / 2
 	_state['host'] = 0
-	screen.addPanel('MenuMainPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.addOwnPanel('MenuMainPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuMainHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_SINGLE_PLAYER', u'Single Player') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_button(screen, 'MenuNew', _t('TXT_KEY_MAIN_MENU_PLAY_NOW', u'Play Now!'), x + 30, y + 60, w - 60)
@@ -174,7 +198,7 @@ def _modsPage(screen, W, H):
 	"""The other mods played here (from the menu): the program starts again in the one chosen."""
 	w, h = 520, 420
 	x, y = (W - w) / 2, (H - h) / 2
-	screen.addPanel('MenuModsPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.addOwnPanel('MenuModsPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuModsHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_LOAD_MOD', u'Load a Mod') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	screen.addTableControlGFC('MenuModList', 1, x + 24, y + 56, w - 48, h - 140, False, True, 24, 24, _cpe.TableStyles.TABLE_STYLE_STANDARD)
@@ -196,7 +220,7 @@ def _multiPage(screen, W, H):
 	port 2056), or join one at an address."""
 	w, h = 520, 380
 	x, y = (W - w) / 2, (H - h) / 2
-	screen.addPanel('MenuMultiPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.addOwnPanel('MenuMultiPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuMultiHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	screen.setLabel('MenuHumansLabel', 'Background', u'<font=2>Human players</font>', 1 << 0, x + 30, y + 68, 0,
@@ -248,7 +272,7 @@ def _newPage(screen, W, H):
 	gc = _gc()
 	w, h = 700, 560
 	x, y = (W - w) / 2, (H - h) / 2
-	screen.addPanel('MenuNewPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.addOwnPanel('MenuNewPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuNewHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_PLAY_NOW', u'Play Now!') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	maps = _state['maps']
@@ -308,7 +332,7 @@ def _saves():
 def _loadPage(screen, W, H):
 	w, h = 760, min(640, H - 120)
 	x, y = (W - w) / 2, (H - h) / 2
-	screen.addPanel('MenuLoadPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.addOwnPanel('MenuLoadPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuLoadHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_LOAD_GAME_TITLE', u'Load Game') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_state['saves'] = _saves()
@@ -628,6 +652,7 @@ def _setupParent(screen, name, panel):
 
 def _setupField(screen, panel, name, x, y, width, choices, selected, items):
 	_pullDown(screen, name, x, y, width, choices, selected)
+	screen._s.get(name).h = 24  # (its rows are made for it: the theme's is 31)
 	_setupParent(screen, name, panel)
 	screen.setStyle(name, '__setupField')
 	items[name] = [data for text, data in choices]
