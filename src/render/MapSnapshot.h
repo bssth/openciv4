@@ -176,6 +176,7 @@ namespace oc4::render
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
 		std::string button; // the shown unit's button art (the unit layer's icons)
 		bool selected = false;   // the player has selected units there
+		bool enemy = false;      // an enemy in the active team's land (the red ring under it: the enemy glow)
 		bool promotionReady = false; // enough experience and at least one promotion it can take
 		// ... and how the head of them can move (the selection ring's dots): 2 it has not moved
 		// yet, 1 it has but can go on, 0 it cannot; -1 another player's.
@@ -301,15 +302,16 @@ namespace oc4::render
 			float speed = 0;
 		};
 		std::vector<Attachable> attachables;
-		// The Great Wall (a building that is an area border obstacle): along the edges of the
-		// plots of its owner on its city's landmass that face land of others, its segments
-		// (ART_GREAT_WALL_SEGMENT) and posts at the corners (ART_GREAT_WALL_POST).
-		struct WallEdge
+		// The Great Wall (a building that is an area border obstacle) as the engine laid it when it
+		// was built: lines along plot edges, by their corners (a plot's corner x, y is its
+		// south-west one), a closed loop or pieces that end at the coast. Drawn with segments
+		// (ART_GREAT_WALL_SEGMENT) and towers (ART_GREAT_WALL_POST) along them.
+		struct WallChain
 		{
-			int x = 0, y = 0;
-			uint8_t side = 0; // 0 north, 1 east, 2 south, 3 west
+			bool closed = false;
+			std::vector<std::array<int, 2>> corners;
 		};
-		std::vector<WallEdge> greatWall;
+		std::vector<WallChain> greatWall;
 		Attachable greatWallSegment, greatWallPost;
 		// Bridges where a route crosses a river between two plots (ROUTE_BRIDGE; RAILROAD_BRIDGE
 		// where both have railroads, route type railroadRoute).

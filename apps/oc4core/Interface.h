@@ -60,16 +60,36 @@ namespace oc4::host
 		void selectCity(CvCity* pNewValue, bool bTestProduction) override;
 		void addSelectedCity(CvCity* pNewValue, bool bToggle) override;
 		void clearSelectedCities() override;
+		// Next or Previous City (Home, End) with no city selected: the active player's city nearest
+		// where the camera looks (seen in Wine: from 40,38 Roma, from 66,40 Cumae, from 86,72 Rome;
+		// Next and Previous alike), selected on the map as CvGame::cycleCities selects (bAdd) or
+		// with its screen.
+		void selectLookAtCity(bool bAdd) override;
+		// The plot the window's camera looks at (main.cpp sets it each frame; -1: none yet)
+		std::atomic<int> cameraPlotX = -1, cameraPlotY = -1;
 		bool isCitySelected(CvCity* pCity) override;
 		CvCity* getHeadSelectedCity() override;
 		bool isCitySelection() override { return getHeadSelectedCity() != nullptr; }
 		bool isCityScreenUp() override { return m_cityScreen && isCitySelection(); }
+		// A screen of its own up that holds the input (a new tech's window, an advisor): set once a
+		// frame by the window's thread. New messages wait for the screen to go (seen in Wine).
+		std::atomic<bool> screensHoldInput = false;
+		std::atomic<bool> screenQueued = false; // (and a script's screen queued, set with it)
+		// Once a frame, on the window's thread: the lines' time goes on, or stands still while a
+		// popup or such a screen is up.
+		void passMessageTime(bool stopped);
+		// The spaceship screen (the scripts' SPACE_SHIP_SCREEN) is shown: Home and End don't
+		// change the city then (CvGame::canDoControl's CONTROL_NEXTCITY, CONTROL_PREVCITY).
+		bool isSpaceshipScreenUp() const override;
+		std::function<bool()> spaceshipScreenUp;
 		CLLNode<IDInfo>* headSelectedCitiesNode() override { return m_cities.head(); }
 		CLLNode<IDInfo>* nextSelectedCitiesNode(CLLNode<IDInfo>* pNode) override { return m_cities.next(pNode); }
 
 		// Where the DLL asked the camera to go (lookAtSelectionPlot, lookAtCityOffset), for the
 		// window; -1 none.
 		int lookAtX = -1, lookAtY = -1;
+		// The plot the camera looks at now (the window's, each frame); -1 none.
+		int cameraX = -1, cameraY = -1;
 		// The same for a point between plots (lookAt with a point of the map: a battle's, half way
 		// from the attacker's plot to the defender's), in plots (10.5 the middle of the plot 10).
 		float lookAtPointX = -1, lookAtPointY = -1;
@@ -132,6 +152,9 @@ namespace oc4::host
 				Control control = Control::RadioButtons;
 				CvWidgetDataStruct widget{ -1, -1, false, WIDGET_GENERAL };
 				bool checked = false; // checkbox; the radio item chosen
+				int width = 0, height = 0; // a picture (popupAddDDS): the size it is asked at
+				unsigned int flags = 0;    // a button: its text's DLL_FONT_* (the game menu's are centred)
+				int spinStep = 0, spinMin = 0, spinMax = 0; // an edit box that is a spin box (CyPopup.createSpinBox): its step, bounds
 			};
 			CvPopupInfo* info = nullptr; // owned (deleted through its virtual destructor, in the DLL)
 			int python = -1;             // a script's popup: its number there
@@ -223,6 +246,15 @@ namespace oc4::host
 				m_dirty[eDirtyItem] = bNewValue;
 		}
 		void makeInterfaceDirty() override { m_dirty.set(); }
+		// Which part of the city screen's production buttons comes first: units, buildings or wonders,
+		// by its three tabs or by the last thing ordered (the DLL's CvDLLWidgetData sets it). It stays
+		// from city to city, and setting it redraws the buttons (both seen in Wine).
+		void setCityTabSelectionRow(CityTabTypes eTabType) override
+		{
+			m_cityTab = eTabType;
+			m_dirty[SelectionButtons_DIRTY_BIT] = true;
+		}
+		int cityTab() const { return m_cityTab; }
 		bool anyDirty() const { return m_dirty.any(); }
 		InterfaceVisibility getShowInterface() override { return m_show; }
 		void setShowInterface(InterfaceVisibility eInterfaceVisibility) { m_show = eInterfaceVisibility; } // (CyInterface only)
@@ -232,13 +264,37 @@ namespace oc4::host
 		// The mouse as its screen asks for it: the plot under it (the game core's coordinates,
 		// -1 none), its buttons, whether it is over the map rather than a widget.
 		void setWorldBuilder(bool bTurnOn) override;
+		// The game menu's Your Details and Game Details (CONTROL_DETAILS, CONTROL_ADMIN_DETAILS):
+		// the game core's popups for them, BUTTONPOPUP_DETAILS (with the password alone when
+		// asked) and BUTTONPOPUP_ADMIN.
+		void showDetails(bool bPasswordOnly) override;
+		void showAdminDetails() override;
 		bool worldBuilder() const { return m_worldBuilder; }
 		int mouseX = -1, mouseY = -1;
 		bool mouseLeft = false, mouseRight = false, mouseOverMap = false;
 		CvPlot* getMouseOverPlot() override;
 		bool updateCursorType() override { return false; }
 		bool isFocusedWidget() override { return false; }
-		bool isFocused() override { return false; }
+		// The main interface has lost the focus to a screen: the city screen, or a script's screen
+		// of its own (an advisor, the Civilopedia, a wonder's movie; screenFocus, set by the host
+		// each frame). The game core then holds back the map's controls (CvGame::canDoControl: the
+		// unit cycles, the camera, quick save and load, the globe, ending the turn), as its own
+		// note in CvDLLWidgetData::doUnitModel says ("if a screen is up"). The city screen counts:
+		// CvMainInterface.py asks "not isFocused() or isCityScreenUp()" for its own keys there,
+		// and in the original W (Cycle Units, Alt) does nothing on the city screen (seen in Wine).
+		// Popups and the diplomacy screen are not counted (the core asks isDiploOrPopupWaiting
+		// for them).
+		bool isFocused() override { return screenFocus || isCityScreenUp(); }
+		bool screenFocus = false;
+		bool isDebugMenuCreated() const override { return false; } // (the options screen asks; there is no debug menu)
+		// The scores by the minimap (CONTROL_SCORES), shown as the player's profile has them.
+		std::atomic<bool> scores = true;
+		bool isScoresVisible() override { return scores; }
+		void toggleScoresVisible() override
+		{
+			scores = !scores;
+			setDirty(Score_DIRTY_BIT, true);
+		}
 		// A battle the active player's unit fights (or one it is attacked in) has the camera's focus:
 		// CvUnit::setCombatUnit tells it so, and only then the game core looks at the battle
 		// (CvInterface::lookAt with CAMERALOOKAT_BATTLE(_ZOOM_IN)) and lets go of it at the end
@@ -247,16 +303,24 @@ namespace oc4::host
 		void setCombatFocus(bool bNewValue) override;
 		// The active player's unit that attacked last (it had the focus: quick combat too), once.
 		std::optional<IDInfo> takeFocusAttacker() { return std::exchange(m_focusAttacker, std::nullopt); }
-		bool isScoresVisible() override { return false; }
 		// The tech splash (the scripts' CvTechSplashScreen, with the tech's quote): only with the
 		// game's screens up (Screens::start); without them the game core plays the short sound instead.
 		bool techSplash = false;
-		bool noTechSplash() override { return !techSplash; }
+		bool screenPopupQueued() const;
+		bool noTechSplash() override { return !techSplash || noTechSplashOption; }
+		// CivilizationIV.ini's NoTechSplash and NoEventMessages (the options' OpenCiv4 tab): no tech
+		// splash; the messages not shown on the screen (still in the turn log, their sound played).
+		bool noTechSplashOption = false, noEventMessages = false;
 		bool isInAdvancedStart() const override { return false; }
-		CvPlot* getLookAtPlot() override { return nullptr; }
+		CvPlot* getLookAtPlot() override;
 		CvPlot* getGotoPlot() override { return m_gotoPlot; }
 		// Where the right button held would send the selection (the game core's plot help then gives the odds of an attack there).
-		void setGotoPlot(CvPlot* plot) { m_gotoPlot = plot; }
+		// (the action buttons again: the main interface's recommend what to do there, CvUnit::isActionRecommended)
+		void setGotoPlot(CvPlot* plot)
+		{
+			if (std::exchange(m_gotoPlot, plot) != plot)
+				m_dirty[SelectionButtons_DIRTY_BIT] = true;
+		}
 
 		// The end of the player's turn as CvGame::updateTestEndTurn works it out with the
 		// interface: when no unit waits for orders, it raises the "press Enter" message or, after
@@ -316,10 +380,22 @@ namespace oc4::host
 				onExitToMainMenu(szLoadFile ? szLoadFile : "");
 		}
 		bool isExitingToMainMenu() override { return m_exiting; }
+		// The game is over and the program goes on (the main menu, another game in the same
+		// window): what this interface held of it goes (selection, popups, messages, the city
+		// screen, the camera's requests); the player's choices of display stay, as the original's.
+		void endGame();
 		// The turn log (Ctrl+Tab): the game core asks for it to come and go, to be shown, or
 		// says it changed; the screens see to it (python/oc4turnlog.py). Any thread.
 		void toggleTurnLog() override { turnLogRequest.store(TurnLog::Toggle); }
-		void showTurnLog(ChatTargetTypes) override { turnLogRequest.store(TurnLog::Show); }
+		void showTurnLog(ChatTargetTypes eTarget) override
+		{
+			turnLogTarget.store(int(eTarget));
+			turnLogRequest.store(TurnLog::Show);
+		}
+		// A chat line from a player, as the original's Chat Log box sends it: into each recipient's
+		// messages (MESSAGE_TYPE_CHAT, its sender and target in the message's own fields) and on the
+		// active player's screen as "[sender to target]:  text".
+		void chat(PlayerTypes from, ChatTargetTypes target, const CvWString& text);
 		void dirtyTurnLog(PlayerTypes ePlayer) override
 		{
 			if (ePlayer == GC.getGame().getActivePlayer() && turnLogRequest.load() == TurnLog::None)
@@ -337,31 +413,62 @@ namespace oc4::host
 			None, Toggle, Show, Refresh
 		};
 		std::atomic<TurnLog> turnLogRequest = TurnLog::None;
+		std::atomic<int> turnLogTarget = -1; // (the chat target showTurnLog asked for, NO_CHATTARGET none: the Chat Log tab with it)
 		void addQuestMessage(PlayerTypes ePlayer, CvWString szString, int iQuestId) override;
 		void showMessage(CvTalkingHeadMessage& msg) override;
 		void clearEventMessages() override;
 		// The messages on the screen now (the active player's, as the original shows them at the
-		// top for their length in seconds), oldest first, each with how much of it is left to
-		// fade (1 shown, towards 0 going). Any thread.
+		// top for their length in seconds, the newest six), newest first, each in its colour (the
+		// message's flash colour; white if it has none). Any thread.
 		struct ShownMessage
 		{
 			std::wstring text;
-			float alpha = 1;
+			NiColorA color{ 1, 1, 1, 1 };
 		};
 		std::vector<ShownMessage> shownMessages() const;
+		// The places of the messages up that have one (addMessage's plot, button and arrow flags;
+		// the game core's coordinates), shown on the map for as long as their line. Any thread.
+		struct MessagePlace
+		{
+			std::string icon;
+			NiColorA color{ 1, 1, 1, 1 };
+			int x = -1, y = -1;
+			bool offScreen = false, onScreen = false;
+		};
+		std::vector<MessagePlace> messagePlaces() const;
 		std::vector<uint32_t> minimapTerrainColors;
 
 	private:
-		void show(const std::wstring& text, int seconds);
+		void show(const std::wstring& text, int seconds, ColorTypes color, MessagePlace place);
+		void show(const std::wstring& text, int seconds, ColorTypes color = NO_COLOR) { show(text, seconds, color, MessagePlace()); }
 		bool m_exiting = false;
 		struct Shown
 		{
 			std::wstring text;
+			NiColorA color{ 1, 1, 1, 1 };
 			std::chrono::steady_clock::time_point until;
 			int count = 1; // (the same message again while it is up: one line, "(x3)")
 		};
 		mutable std::mutex m_shownMutex;
-		std::deque<Shown> m_shown;
+		mutable std::deque<Shown> m_shown;
+		struct ShownPlace
+		{
+			MessagePlace place;
+			std::chrono::steady_clock::time_point until;
+		};
+		mutable std::deque<ShownPlace> m_places;
+		void showPlace(MessagePlace place, std::chrono::steady_clock::time_point until) const; // (m_shownMutex held)
+		struct Waiting
+		{
+			Shown shown;
+			MessagePlace place;
+			int seconds;
+			bool forScreen; // (a screen's popup was queued: waits for that screen to come and go)
+			std::chrono::steady_clock::time_point since;
+		};
+		mutable std::deque<Waiting> m_waiting;
+		std::chrono::steady_clock::time_point m_messageTime = std::chrono::steady_clock::now(); // (passMessageTime's last)
+		static constexpr size_t kShownLines = 6; // (the original's box holds six)
 		mutable std::vector<unsigned char> m_minimapBase;
 		bool selected(const CvUnit* pUnit) const;
 
@@ -391,9 +498,11 @@ namespace oc4::host
 		bool m_quietFocus = false; // re-checking the popup up: no camera moves
 		InterfaceModeTypes m_interfaceMode = INTERFACEMODE_SELECTION;
 		std::bitset<kDirtyBits> m_dirty;
+		int m_cityTab = 0;
 		InterfaceVisibility m_show = INTERFACE_SHOW;
 		bool m_worldBuilder = false;
 		InterfaceVisibility m_showBeforeWorldBuilder = INTERFACE_SHOW;
+		bool m_debugForWorldBuilder = false; // (debug mode turned on for the WorldBuilder: off again on the way out)
 		CLinkList<IDInfo> m_cities;
 		std::vector<IDInfo> m_citiesShown; // (asked for production when the city screen closes, if idle)
 		bool m_cityScreen = false;
@@ -486,6 +595,10 @@ namespace oc4::host
 		// While one is on the game is updated once a battle slice, as its animation goes:
 		// true while it is not yet time for the next update (false: go, counted).
 		static bool battleWait();
+		// OpenCiv4's option Quick enemy moves (the main loop's): the others' walks in half the time.
+		static void setQuickShownMoves(bool on);
+		// The game is over: the walks, battles, actions and foundings it was showing go.
+		static void endGame();
 
 	private:
 		const Interface& m_selection;

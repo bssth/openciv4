@@ -34,6 +34,7 @@ namespace oc4::render
 			// A city's screen is up: as the original, no units (nor their flags and health) and no
 			// city bars on the map; the cities, signs and plots stay.
 			bool cityScreen = false;
+			bool globeBuildings = true; // the cities' models in the globe view (Globe View Buildings Disabled: none)
 		};
 
 		MapView(Renderer& renderer, const AssetResolver& assets);
@@ -42,6 +43,9 @@ namespace oc4::render
 		// Takes over a new state of the game; rebuilds what changed.
 		void setMap(const MapSnapshot& snapshot);
 		bool empty() const;
+		// The game is over (back to the main menu): no map until the next game's setMap, which
+		// then builds everything anew; what was moving or burning on the old one is gone.
+		void clear();
 		const MapSnapshot& map() const;
 
 		void update(float dt);

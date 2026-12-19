@@ -715,16 +715,16 @@ float4 PSWater(WaterOut i) : SV_Target
 		Impl(Renderer& r, const AssetResolver& a) : renderer(r), assets(a), flagArt(a) { createPipeline(); }
 		~Impl()
 		{
-			SDL_ReleaseGPUGraphicsPipeline(renderer.device(), terrainPipeline);
+			for (const auto& [samples, g] : groundPipelines)
+				for (SDL_GPUGraphicsPipeline* p : { g.terrain, g.water, g.border })
+					SDL_ReleaseGPUGraphicsPipeline(renderer.device(), p);
 			SDL_ReleaseGPUShader(renderer.device(), terrainVS);
 			SDL_ReleaseGPUShader(renderer.device(), terrainPS);
 			SDL_ReleaseGPUSampler(renderer.device(), sampler);
 			SDL_ReleaseGPUSampler(renderer.device(), detailWrap);
-			SDL_ReleaseGPUGraphicsPipeline(renderer.device(), waterPipeline);
 			SDL_ReleaseGPUShader(renderer.device(), waterVS);
 			SDL_ReleaseGPUShader(renderer.device(), waterPS);
 			SDL_ReleaseGPUSampler(renderer.device(), waterSampler);
-			SDL_ReleaseGPUGraphicsPipeline(renderer.device(), borderPipeline);
 			SDL_ReleaseGPUShader(renderer.device(), borderVS);
 			SDL_ReleaseGPUShader(renderer.device(), borderPS);
 		}
@@ -826,7 +826,6 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::shared_ptr<GpuImage> waterTex;
 		SDL_GPUShader* waterVS = nullptr;
 		SDL_GPUShader* waterPS = nullptr;
-		SDL_GPUGraphicsPipeline* waterPipeline = nullptr;
 		SDL_GPUSampler* waterSampler = nullptr;
 		std::shared_ptr<GpuImage> plotTex, cellTex, atlasTex, groundTex, decalTex, detailTex, borderTex;
 		// The culture borders: the original's tiles (borderArtTex, a slice each: no river, at sea,
@@ -846,8 +845,6 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::vector<uint16_t> featureDecal; // by FeatureTypes: 1-based slice of decalTex, 0 none
 		SDL_GPUShader* terrainVS = nullptr;
 		SDL_GPUShader* terrainPS = nullptr;
-		SDL_GPUGraphicsPipeline* terrainPipeline = nullptr;
-		SDL_GPUGraphicsPipeline* borderPipeline = nullptr;
 		SDL_GPUShader* borderVS = nullptr;
 		SDL_GPUShader* borderPS = nullptr;
 		SDL_GPUSampler* sampler = nullptr;
@@ -904,6 +901,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		// The ring the game puts under the selected units (Art/Units/Selection Effect): its
 		// circle turning (the default clip) and its dots over it as the head unit can move
 		// (no dots, red, yellow, green: UnitView::moves + 1).
+		static constexpr Vec3 kEnemyGlow{ 0.74f, 0.28f, 0.16f }; // (the ring's colour under an enemy: the original's red)
 		struct SelectionRing
 		{
 			bool tried = false, ok = false;
@@ -984,11 +982,13 @@ float4 PSWater(WaterOut i) : SV_Target
 				return false;
 			for (const UnitView& u : map.units)
 			{
-				// (none under a stack while it fights, as in the original)
-				if (!u.selected || u.battle >= 0)
+				// (none under a stack while it fights, as in the original; and under an enemy in the active
+				// team's land, red and without dots: the enemy glow)
+				if ((!u.selected && !u.enemy) || u.battle >= 0)
 					continue;
+				const bool glow = !u.selected;
 				// (its dots: how the head unit can move)
-				if (const int d = std::clamp(u.moves + 1, 0, 3); d != ring.shown && ring.dots[d])
+				if (const int d = glow ? 0 : std::clamp(u.moves + 1, 0, 3); d != ring.shown && ring.dots[d])
 				{
 					ring.shown = d;
 					ring.player.setLayers({ *ring.dots[d] });
@@ -1008,7 +1008,12 @@ float4 PSWater(WaterOut i) : SV_Target
 					world[k] = place * local[k];
 				std::vector<scene::Material> materials;
 				for (const auto& item : ring.model.items)
+				{
 					materials.push_back(anim::animatedMaterial(item, pose));
+					if (glow)
+						for (nif::Color3* c : { &materials.back().diffuse, &materials.back().emissive, &materials.back().ambient })
+							c->r *= kEnemyGlow.x, c->g *= kEnemyGlow.y, c->b *= kEnemyGlow.z;
+				}
 				renderer.draw(*ring.gpu, world, ring.model.visibility(pose.hidden), materials, kDefaultTeamColor, true);
 			}
 			return true;
@@ -1110,10 +1115,33 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		void createPipeline()
 		{
-			SDL_GPUDevice* dev = renderer.device();
 			const std::string source = std::string(kFrameConstantsHlsl) + kTerrainHlsl;
 			terrainVS = renderer.compile(source, "terrain.hlsl", "VSTerrain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
 			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 2);
+			const std::string waterSource = std::string(kFrameConstantsHlsl) + kWaterHlsl;
+			waterVS = renderer.compile(waterSource, "water.hlsl", "VSWater", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
+			waterPS = renderer.compile(waterSource, "water.hlsl", "PSWater", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 2);
+			borderVS = renderer.compile(source, "terrain.hlsl", "VSBorder", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
+			borderPS = renderer.compile(source, "terrain.hlsl", "PSBorder", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 2);
+			groundPipelinesFor(1);
+			makeTerrainSamplers();
+		}
+
+		// The ground's pipelines (the terrain, the water, the culture borders) for a pass of so many
+		// samples (anti-aliasing), made when first needed.
+		struct GroundPipelines
+		{
+			SDL_GPUGraphicsPipeline* terrain = nullptr;
+			SDL_GPUGraphicsPipeline* water = nullptr;
+			SDL_GPUGraphicsPipeline* border = nullptr;
+		};
+		std::map<uint32_t, GroundPipelines> groundPipelines;
+		const GroundPipelines& groundPipelinesFor(uint32_t samples)
+		{
+			if (const auto it = groundPipelines.find(samples); it != groundPipelines.end())
+				return it->second;
+			SDL_GPUDevice* dev = renderer.device();
+			GroundPipelines made;
 			SDL_GPUGraphicsPipelineCreateInfo ci{};
 			ci.vertex_shader = terrainVS;
 			ci.fragment_shader = terrainPS;
@@ -1134,31 +1162,15 @@ float4 PSWater(WaterOut i) : SV_Target
 			ci.target_info.num_color_targets = 1;
 			ci.target_info.depth_stencil_format = renderer.depthFormat();
 			ci.target_info.has_depth_stencil_target = true;
-			if (!(terrainPipeline = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
+			ci.multisample_state.sample_count = Renderer::sampleCount(samples);
+			if (!(made.terrain = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
 				throw std::runtime_error(std::string("terrain pipeline: ") + SDL_GetError());
-
-			SDL_GPUSamplerCreateInfo sd{};
-			sd.min_filter = sd.mag_filter = SDL_GPU_FILTER_LINEAR;
-			sd.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
-			sd.address_mode_u = sd.address_mode_v = sd.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-			// Trilinear, without anisotropy, as every sampler in the game's shaders is
-			// (Terrain_SplatTile.fx: TerrainBase, TerrainDetail "MagFilter = Linear; MipFilter =
-			// Linear; MinFilter = Linear"; Water.fx alike).
-			sd.max_lod = 1000;
-			sampler = SDL_CreateGPUSampler(dev, &sd);
-			sd.address_mode_u = sd.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
-			detailWrap = SDL_CreateGPUSampler(dev, &sd);
-			if (!sampler || !detailWrap)
-				throw std::runtime_error(std::string("terrain samplers: ") + SDL_GetError());
 
 			// The water: blended over the ground at its alpha, not writing depth. (Water.fx writes it,
 			// but OpenCiv4's river beds dip below the water's level at the coast: the rivers' deltas
 			// would end in a hard edge where the sea starts instead of running out into it.) Drawn
 			// after the rivers' water (Renderer::drawGroundBlended), so a delta's water out at sea is
 			// seen through the sea's.
-			const std::string waterSource = std::string(kFrameConstantsHlsl) + kWaterHlsl;
-			waterVS = renderer.compile(waterSource, "water.hlsl", "VSWater", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			waterPS = renderer.compile(waterSource, "water.hlsl", "PSWater", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 2);
 			ci.vertex_shader = waterVS;
 			ci.fragment_shader = waterPS;
 			const SDL_GPUVertexBufferDescription wvbd{ 0, sizeof(WaterVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
@@ -1174,20 +1186,44 @@ float4 PSWater(WaterOut i) : SV_Target
 			target.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
 			target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
 			ci.depth_stencil_state.enable_depth_write = false;
-			if (!(waterPipeline = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
+			if (!(made.water = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
 				throw std::runtime_error(std::string("water pipeline: ") + SDL_GetError());
-			if (!(waterSampler = SDL_CreateGPUSampler(dev, &sd)))
-				throw std::runtime_error(std::string("water sampler: ") + SDL_GetError());
 
 			// The culture borders: the ground's mesh again, after the water, blended over what is
 			// drawn (as the water: not writing depth).
-			borderVS = renderer.compile(source, "terrain.hlsl", "VSBorder", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			borderPS = renderer.compile(source, "terrain.hlsl", "PSBorder", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 2);
 			ci.vertex_shader = borderVS;
 			ci.fragment_shader = borderPS;
 			ci.vertex_input_state = { &vbd, 1, attributes, 2 };
-			if (!(borderPipeline = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
+			if (!(made.border = SDL_CreateGPUGraphicsPipeline(dev, &ci)))
 				throw std::runtime_error(std::string("border pipeline: ") + SDL_GetError());
+			return groundPipelines[samples] = made;
+		}
+
+		// The ground's samplers, again when the renderer's lowest level changes (low resolution textures).
+		uint32_t terrainSamplerGeneration = ~0u;
+		void makeTerrainSamplers()
+		{
+			SDL_GPUDevice* dev = renderer.device();
+			for (SDL_GPUSampler* s : { sampler, detailWrap, waterSampler })
+				if (s)
+					SDL_ReleaseGPUSampler(dev, s);
+			SDL_GPUSamplerCreateInfo sd{};
+			sd.min_filter = sd.mag_filter = SDL_GPU_FILTER_LINEAR;
+			sd.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+			sd.address_mode_u = sd.address_mode_v = sd.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+			// Trilinear, without anisotropy, as every sampler in the game's shaders is
+			// (Terrain_SplatTile.fx: TerrainBase, TerrainDetail "MagFilter = Linear; MipFilter =
+			// Linear; MinFilter = Linear"; Water.fx alike).
+			sd.min_lod = renderer.minLod(); // (low resolution textures: from the half size level)
+			sd.max_lod = 1000;
+			sampler = SDL_CreateGPUSampler(dev, &sd);
+			sd.address_mode_u = sd.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
+			detailWrap = SDL_CreateGPUSampler(dev, &sd);
+			// (Water.fx's sampler: linear, mipmapped; the texture repeats)
+			waterSampler = SDL_CreateGPUSampler(dev, &sd);
+			if (!sampler || !detailWrap || !waterSampler)
+				throw std::runtime_error(std::string("terrain samplers: ") + SDL_GetError());
+			terrainSamplerGeneration = renderer.samplerGeneration();
 		}
 
 		// ------------------------------------------------------------ art
@@ -2851,8 +2887,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				return;
 			// A river piece's triangles where they lie on the map, and for each cell of a grid
 			// over them the triangles that reach into it (in their order): a point is tested
-			// against those only. (Every triangle for every point of every tree near a river
-			// took most of a second whenever an improvement or a road changed.)
+			// against those only.
 			struct RiverCells
 			{
 				std::vector<Vec3> corners; // (placed)
@@ -2993,10 +3028,44 @@ float4 PSWater(WaterOut i) : SV_Target
 			return kDefaultTeamColor;
 		}
 
-		// A city as the original lays it out, in short: a square of 16 x 16 lots, turned by the
-		// city twist so that it fits the plot, takes the visible buildings (highest priority
-		// first, nearest the middle) and then the generic houses on the lots left.
-		// The Great Wall's pieces along its edges: segments end to end, posts at the corners.
+		// The Great Wall as the original engine draws it (its points are kept in its saves): each
+		// plot edge of a line cut into 15 points, the points smoothed (a moving average of 15,
+		// then of 5; a piece's ends repeat its end points), one segment from each point to the
+		// next (ART_GREAT_WALL_SEGMENT, scaled so that it is a step long: 12 units of a 180-unit
+		// plot), a tower (ART_GREAT_WALL_POST, at the same scale) on every 11th point from the
+		// line's start and at a piece's end, all on the ground.
+		static std::vector<Vec3> greatWallPoints(const MapSnapshot::WallChain& chain, float plot)
+		{
+			constexpr int kPerEdge = 15;
+			std::vector<Vec3> raw;
+			const size_t edges = chain.closed ? chain.corners.size() : chain.corners.size() - 1;
+			for (size_t k = 0; k < edges; ++k)
+			{
+				const auto& a = chain.corners[k];
+				const auto& b = chain.corners[(k + 1) % chain.corners.size()];
+				for (int j = 0; j < kPerEdge; ++j)
+				{
+					const float t = float(j) / kPerEdge;
+					raw.push_back({ (float(a[0]) + float(b[0] - a[0]) * t) * plot, (float(a[1]) + float(b[1] - a[1]) * t) * plot, 0 });
+				}
+			}
+			if (!chain.closed)
+				raw.push_back({ float(chain.corners.back()[0]) * plot, float(chain.corners.back()[1]) * plot, 0 });
+			const auto average = [&](const std::vector<Vec3>& in, int half) {
+				const int n = int(in.size());
+				std::vector<Vec3> out(in.size());
+				for (int i = 0; i < n; ++i)
+				{
+					Vec3 sum{ 0, 0, 0 };
+					for (int j = i - half; j <= i + half; ++j)
+						sum = sum + in[size_t(chain.closed ? ((j % n) + n) % n : std::clamp(j, 0, n - 1))];
+					out[size_t(i)] = sum * (1.0f / float(2 * half + 1));
+				}
+				return out;
+			};
+			return average(average(raw, 7), 2);
+		}
+
 		void addGreatWall()
 		{
 			if (map.greatWall.empty())
@@ -3005,47 +3074,74 @@ float4 PSWater(WaterOut i) : SV_Target
 			LoadedModel* post = model(map.greatWallPost.nif, "");
 			if (!segment)
 				return;
-			const float segScale = map.greatWallSegment.scale > 0 ? map.greatWallSegment.scale : 1;
-			const float postScale = map.greatWallPost.scale > 0 ? map.greatWallPost.scale : 1;
-			const float length = std::max(segment->bounds.empty() ? 37.0f : std::max(segment->bounds.max.x - segment->bounds.min.x, segment->bounds.max.y - segment->bounds.min.y) * segScale, 1.0f);
-			const int count = std::max(1, int(std::lround(S() / length)));
-			std::unordered_set<uint64_t> corners;
-			for (const auto& e : map.greatWall)
+			const float length = segment->bounds.empty() ? 37.0f : std::max(segment->bounds.max.x - segment->bounds.min.x, 1.0f);
+			const float scale = S() / 15 / length;
+			const float segScale = scale * (map.greatWallSegment.scale > 0 ? map.greatWallSegment.scale : 1);
+			const float postScale = scale * (map.greatWallPost.scale > 0 ? map.greatWallPost.scale : 1);
+			const auto plotOf = [&](const Vec3& p) {
+				const int x = std::clamp(int(std::floor(p.x / S())), 0, std::max(map.width - 1, 0));
+				const int y = std::clamp(int(std::floor(p.y / S())), 0, std::max(map.height - 1, 0));
+				return x + y * map.width;
+			};
+			for (const auto& chain : map.greatWall)
 			{
-				// (its ends, west to east or south to north)
-				Vec3 a, b;
-				const float x0 = float(e.x) * S(), y0 = float(e.y) * S(), x1 = x0 + S(), y1 = y0 + S();
-				switch (e.side)
+				if (chain.corners.size() < 2)
+					continue;
+				std::vector<Vec3> points = greatWallPoints(chain, S());
+				const size_t n = points.size();
+				// (on the ground, its small bumps smoothed along the line as the points are)
 				{
-				case 0: a = { x0, y1, 0 }, b = { x1, y1, 0 }; break;
-				case 1: a = { x1, y0, 0 }, b = { x1, y1, 0 }; break;
-				case 2: a = { x0, y0, 0 }, b = { x1, y0, 0 }; break;
-				default: a = { x0, y0, 0 }, b = { x0, y1, 0 }; break;
+					std::vector<float> z(n);
+					for (size_t i = 0; i < n; ++i)
+						z[i] = ground(points[i].x, points[i].y);
+					for (const int half : { 7, 2 })
+					{
+						std::vector<float> out(n);
+						for (int i = 0; i < int(n); ++i)
+						{
+							float sum = 0;
+							for (int j = i - half; j <= i + half; ++j)
+								sum += z[size_t(chain.closed ? ((j % int(n)) + int(n)) % int(n) : std::clamp(j, 0, int(n) - 1))];
+							out[size_t(i)] = sum / float(2 * half + 1);
+						}
+						z = std::move(out);
+					}
+					for (size_t i = 0; i < n; ++i)
+						points[i].z = z[i];
 				}
-				const float yaw = std::atan2(b.y - a.y, b.x - a.x);
-				for (int i = 0; i < count; ++i)
+				const size_t steps = chain.closed ? n : n - 1;
+				for (size_t i = 0; i < steps; ++i)
 				{
-					Vec3 at = a + (b - a) * ((float(i) + 0.5f) / float(count));
-					at.z = ground(at.x, at.y);
-					Instance inst = placeStatic(segment, placement(at, yaw, segScale));
-					inst.plot = e.x + e.y * map.width;
+					// (from a point to the next, along the slope there)
+					const Vec3& a = points[i];
+					const Vec3& b = points[(i + 1) % n];
+					const float run = std::hypot(b.x - a.x, b.y - a.y);
+					const Mat33 turn = toMat33(axisAngle({ 0, 0, 1 }, std::atan2(b.y - a.y, b.x - a.x))) *
+						toMat33(axisAngle({ 0, 1, 0 }, -std::atan2(b.z - a.z, std::max(run, 0.001f))));
+					const Vec3 at = (a + b) * 0.5f;
+					Instance inst = placeStatic(segment, Affine{ turn, at, segScale });
+					inst.plot = plotOf(at);
 					cities.push_back(std::move(inst));
 				}
 				if (post)
-					for (const Vec3& c : { a, b })
+					for (size_t i = 0; i < n; ++i)
 					{
-						const uint64_t key = uint64_t(uint32_t(std::lround(c.x))) << 32 | uint32_t(std::lround(c.y));
-						if (!corners.insert(key).second)
+						if (i % 11 != 0 && (chain.closed || i != n - 1))
 							continue;
-						Vec3 at = c;
-						at.z = ground(at.x, at.y);
-						Instance inst = placeStatic(post, placement(at, 0, postScale));
-						inst.plot = e.x + e.y * map.width;
+						// (turned along the line there)
+						const Vec3& a = points[i == 0 ? (chain.closed ? n - 1 : 0) : i - 1];
+						const Vec3& b = points[i + 1 < n ? i + 1 : (chain.closed ? 0 : i)];
+						const Vec3 at = points[i];
+						Instance inst = placeStatic(post, placement(at, std::atan2(b.y - a.y, b.x - a.x), postScale));
+						inst.plot = plotOf(at);
 						cities.push_back(std::move(inst));
 					}
 			}
 		}
 
+		// A city as the original lays it out, in short: a square of 16 x 16 lots, turned by the
+		// city twist so that it fits the plot, takes the visible buildings (highest priority
+		// first, nearest the middle) and then the generic houses on the lots left.
 		void buildCities()
 		{
 			cities.clear();
@@ -3845,6 +3941,8 @@ float4 PSWater(WaterOut i) : SV_Target
 				const Vec3 c{ worldW() / 2 + dx, worldH() / 2, 0 };
 				return frustum.sphere(c, length(Vec3{ worldW(), worldH(), 0 }) / 2 + map.peakScale * S());
 			};
+			if (terrainSamplerGeneration != renderer.samplerGeneration())
+				makeTerrainSamplers();
 			renderer.reserveSamplers(7);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(pipeline);
@@ -3871,7 +3969,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			if (!vb || !atlasTex || !plotTex || !detailTex || !decalTex || !cellTex || !borderTex || !borderArtTex)
 				return;
 			TerrainConstants tc = terrainConstants(options);
-			drawGround(frustum, terrainPipeline, tc);
+			drawGround(frustum, groundPipelinesFor(renderer.passSamples()).terrain, tc);
 		}
 
 		// The culture borders (Options::borders): over the ground above the water's level (pass
@@ -3882,7 +3980,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				return;
 			TerrainConstants tc = terrainConstants(options);
 			tc.showBorders = part;
-			drawGround(frustum, borderPipeline, tc);
+			drawGround(frustum, groundPipelinesFor(renderer.passSamples()).border, tc);
 		}
 
 		void drawWater(const Frustum& frustum, const MapView::Options& options)
@@ -3916,7 +4014,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				copies = { -worldW(), 0, worldW() };
 			renderer.reserveSamplers(2);
 			SDL_GPURenderPass* pass = renderer.pass();
-			renderer.bindPipeline(waterPipeline);
+			renderer.bindPipeline(groundPipelinesFor(renderer.passSamples()).water);
 			const SDL_GPUTextureSamplerBinding textures[2] = { { waterTex->texture, waterSampler }, { plotTex->texture, sampler } };
 			SDL_BindGPUFragmentSamplers(pass, 0, textures, 2);
 			const SDL_GPUBufferBinding vbb{ waterVb->buffer, 0 }, ibb{ waterIb->buffer, 0 };
@@ -5033,6 +5131,16 @@ float4 PSWater(WaterOut i) : SV_Target
 	}
 
 	bool MapView::empty() const { return !m->hasMap; }
+	void MapView::clear()
+	{
+		m->hasMap = false;
+		m->effects.clear();
+		m->bursts.clear();
+		m->pendingBursts.clear();
+		m->pendingEffects.clear();
+		m->motions.clear();
+		m->cityLayouts.clear();
+	}
 	const MapSnapshot& MapView::map() const { return m->map; }
 	void MapView::triggerEffect(const std::string& nif, int x, int y, float fx, float fy, float degrees, float scale)
 	{
@@ -5107,7 +5215,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		m->renderer.drawGroundBlended();
 		m->drawWater(frustum, options);
 		m->drawBorders(frustum, options, 2);
-		if (options.cities)
+		if (options.cities && (options.globeBuildings || !m->renderer.globe()))
 			m->drawInstances(m->cities, frustum);
 		m->drawGroundCircles(frustum);
 		m->figureHits.clear();
@@ -5179,6 +5287,8 @@ float4 PSWater(WaterOut i) : SV_Target
 	// production bars and what is being built where the active player may see them.
 	void MapView::drawOverlay(Overlay& overlay)
 	{
+		// (no bars drawn, none to click: a city's screen hides them where they were)
+		m->cityBars.clear();
 		if (!m->hasMap || !options.banners || !options.cities || options.cityScreen || m->renderer.globe())
 			return;
 		const float* vp = m->renderer.viewProjection();
@@ -5300,7 +5410,6 @@ float4 PSWater(WaterOut i) : SV_Target
 				}
 			return &out;
 		};
-		m->cityBars.clear();
 		for (const CityView& c : m->map.cities)
 		{
 			if (options.fog && !m->map.plots[size_t(c.x) + size_t(c.y) * size_t(m->map.width)].revealed)
