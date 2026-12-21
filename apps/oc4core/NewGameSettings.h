@@ -37,6 +37,8 @@ namespace oc4::host
 		std::string civilization, leader; // the human's (CIVILIZATION_..., LEADER_...); empty: as the others, at random
 		int players = 0; // 0: the world size's default
 		unsigned int seed = 1;
+		bool pitboss = false;
+		std::vector<int> humans;
 		// The rest: empty keeps what the game has without them.
 		std::vector<std::pair<std::string, bool>> options; // GAMEOPTION_..., on or off (else the XML's default)
 		std::vector<std::string> victories;                 // VICTORY_... that are on (empty: all)
