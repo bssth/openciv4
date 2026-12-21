@@ -16,17 +16,10 @@ old build; checkpoint migration between core revisions is not implemented.
 
 ## Linux prerequisites
 
-The full engine integration depends on [Linux runtime PR #32](https://github.com/bssth/openciv4/pull/32).
-[Headless setup and regression PR #40](https://github.com/bssth/openciv4/pull/40)
-adds reproducible dependencies, presets, native library naming and Linux CI.
-Graphical clients also need the separate [Vulkan uniform-layout fix #44](https://github.com/bssth/openciv4/pull/44).
-The SDK include/formatting portability fixes are already upstream; the separate
-[map-init logging fix](https://github.com/bssth/openciv4-dll/pull/13) changes only
-a diagnostic. None of those changes are duplicated in this PitBoss-only proposal.
-Until the runtime prerequisite lands, a plain upstream Linux checkout cannot run
-the full server/client integration. Windows and macOS PitBoss transports are not
-implemented. The complete working fork remains available on
-[linux-port](https://github.com/foofly/openciv4/tree/linux-port).
+Follow the [Linux setup guide](linux-headless.md) on this branch to install the
+dependencies and build the server and clients with the `linux-headless` preset.
+The Linux runtime, headless build and Vulkan layout fixes are included. Both ends
+of a PitBoss connection currently require Linux.
 
 The transport and persistence tests can run directly from this tree, with no SDK,
 renderer, Python runtime, game assets or Linux engine port:
@@ -43,8 +36,7 @@ and macOS builds.
 
 ## Start a game
 
-The commands below assume the `linux-headless` preset from PR #40, with the runtime
-prerequisite applied and its executable at `build/linux-headless/bin/oc4core`.
+The commands below use the executable at `build/linux-headless/bin/oc4core`.
 Each machine needs its own installed game assets. The server uses OpenSSL Crypto
 at build/runtime, but starting it does not initialize SDL or Vulkan.
 
@@ -198,36 +190,3 @@ credentials and runtime saves are created in a private temporary directory.
 `--pitboss-check SECONDS` with the join options runs a headless diagnostic client
 that loads the snapshot, follows frames and verifies checksums for that duration.
 It exits unsuccessfully on disconnect or desynchronization.
-
-The draft now merges upstream engine `8b7d855`, which pins SDK `01d65b2`.
-It uses upstream's edit-box input and adds password masking for PitBoss login.
-The Linux Release build, all 16 CTests, and the two-client integration harness
-with both BtS and Next War pass on this revision.
-
-The earlier integration checkout combined engine `10de692`, runtime
-PR #32 at `ec06495`, headless PR #40 at `d675ab1`, this PitBoss branch and shader
-fix #44 at `631d299`. It uses the unchanged upstream SDK `7eb1d6b` and a private
-shared UCS-4 Python 2.7 runtime. This validation does not use fork-only engine or
-SDK changes. The branches merge together without conflicts.
-
-The prerequisite baseline passes 14 CTests; adding PitBoss and #44 passes all 15.
-Every Fractal/Standard/seed-7 checksum agrees before and after for 100 turns,
-ending at `D7D43800`. Repeated autoplay, the baseline's turn-50 save and a new save
-all reproduce the same checksums. Next War saves/reloads with both mod-path slash
-styles. Real BtS and Next War two-client runs pass research/end-turn orders, late
-joins/rejoins, offline turn expiry, paused and journal recovery after SIGKILL,
-bad-password and invalid actor/task rejection, and graceful shutdown. Standalone
-transport tests also pass AddressSanitizer and UndefinedBehaviorSanitizer.
-
-Three-turn rendered/headless runs agree, and menu launch renders the original
-Python interface without Vulkan validation errors. Native SDL checks cover typing,
-select-all, backspace, Tab and password masking; menu login reaches a real server
-and follows timed turns without desynchronizing. These checks use the same PR
-stack under Xvfb with Mesa software Vulkan and Khronos validation enabled.
-
-The refreshed proposal's native Windows build/CTest and shader checks pass in
-[fork CI](https://github.com/foofly/openciv4/actions/runs/43637604460).
-An original-game save fixture, native macOS validation and integration of the
-prerequisite PRs still need validation/review before this proposal is ready.
-The earlier timed-turn check with diplomacy open was performed on the working fork;
-that particular check has not been repeated on this PR stack.
