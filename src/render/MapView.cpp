@@ -1398,7 +1398,6 @@ float4 PSWater(WaterOut i) : SV_Target
 			// Trilinear, without anisotropy, as every sampler in the game's shaders is
 			// (Terrain_SplatTile.fx: TerrainBase, TerrainDetail "MagFilter = Linear; MipFilter =
 			// Linear; MinFilter = Linear"; Water.fx alike).
-			sd.min_lod = renderer.minLod(); // (low resolution textures: from the half size level)
 			sd.max_lod = 1000;
 			sampler = SDL_CreateGPUSampler(dev, &sd);
 			sd.address_mode_u = sd.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
@@ -1562,7 +1561,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				std::memcpy(&terrainColors[t], px.data(), 4);
 			}
 			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-			atlasTex = renderer.createTexture(kTile, kTile, uint32_t(count * kSlots), kTileMips, TextureFormat::BGRA8, subresources, true);
+			atlasTex = renderer.createSmallerTexture((renderer.halfTextures() & Renderer::kTerrainTextures) ? 1u : 0u, kTile, kTile, uint32_t(count * kSlots), kTileMips, TextureFormat::BGRA8, subresources, true);
 			buildDetails();
 
 		}
@@ -1604,7 +1603,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					h = nh;
 				}
 				const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-				waterTex = renderer.createTexture(image.width, image.height, 1, uint32_t(levels.size()), TextureFormat::BGRA8, subresources);
+				waterTex = renderer.createSmallerTexture((renderer.halfTextures() & Renderer::kTerrainTextures) ? 1u : 0u, image.width, image.height, 1, uint32_t(levels.size()), TextureFormat::BGRA8, subresources);
 			}
 			catch (const std::exception& e)
 			{
@@ -1688,7 +1687,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						levels.push_back(halfOf(levels.back(), size * 2));
 				}
 			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-			detailTex = renderer.createTexture(side, side, uint32_t(images.size()), mips, TextureFormat::BGRA8, subresources, true);
+			detailTex = renderer.createSmallerTexture((renderer.halfTextures() & Renderer::kTerrainTextures) ? 1u : 0u, side, side, uint32_t(images.size()), mips, TextureFormat::BGRA8, subresources, true);
 		}
 
 		// Features whose art is a texture (flood plains) are painted on the ground: one array
@@ -1757,7 +1756,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			while (levels.size() < slices * mips)
 				levels.emplace_back(size_t(side >> (levels.size() % mips)) * (side >> (levels.size() % mips)) * 4, 0);
 			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-			decalTex = renderer.createTexture(side, side, uint32_t(slices), mips, TextureFormat::BGRA8, subresources, true);
+			decalTex = renderer.createSmallerTexture((renderer.halfTextures() & Renderer::kTerrainTextures) ? 1u : 0u, side, side, uint32_t(slices), mips, TextureFormat::BGRA8, subresources, true);
 		}
 
 		void findWater(const nif::File& file, LoadedModel& lm, const AssetLocation& loc)
@@ -6728,6 +6727,24 @@ float4 PSWater(WaterOut i) : SV_Target
 				if (inst.plot < 0)
 					if (const auto p = plotAt(inst.center))
 						inst.plot = p->first + p->second * snapshot.width;
+	}
+
+	void MapView::reloadArt(const std::vector<std::string>& keys)
+	{
+		if (keys.empty())
+			return;
+		if (!m->hasMap)
+		{
+			m->artGeneration = ~0ull; // (the next game's map builds it all)
+			return;
+		}
+		const auto any = [&](std::string_view under) { return std::ranges::any_of(keys, [&](const std::string& k) { return k.starts_with(under); }); };
+		if (any("art/terrain/textures/"))
+			m->buildAtlas();
+		if (any("art/terrain/features/"))
+			m->buildDecals();
+		if (any("art/terrain/water/"))
+			m->buildWaterArt();
 	}
 
 	bool MapView::empty() const { return !m->hasMap; }
