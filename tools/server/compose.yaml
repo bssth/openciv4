@@ -1,0 +1,32 @@
+# docker compose up -d, then docker compose logs: the setup link is there.
+# On this computer only:            nothing to change, the server is http://localhost:8710
+# For others, through Cloudflare:   put ADDRESS and TUNNEL_TOKEN into a file .env beside this one, then docker compose --profile cloudflare up -d
+#                                   (Cloudflare, Zero Trust, Tunnels: a tunnel whose public name leads to http://server:8710)
+# Players play at https://openciv4.org and add the server there. For another page (page.mjs makes one): PAGES=https://that.page in the same .env
+services:
+  server:
+    image: ${IMAGE:-openciv4-server}
+    command: ["--address", "${ADDRESS:-}", "--pages", "${PAGES:-https://openciv4.org}", "--disk", "${DISK:-5}", "${TUNNEL_TOKEN:+--behind-cloudflare}"]
+    ports: ["127.0.0.1:${PORT:-8710}:8710"]
+    environment: { GOMEMLIMIT: "400MiB" }
+    volumes: ["data:/data"]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${MEMORY:-512m}
+    pids_limit: 256
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+  cloudflare:
+    image: cloudflare/cloudflared:latest
+    profiles: [cloudflare]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment: { TUNNEL_TOKEN: "${TUNNEL_TOKEN:-}" }
+    depends_on: [server]
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+volumes:
+  data:

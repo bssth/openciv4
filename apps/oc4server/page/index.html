@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCiv4 server</title>
+<link rel="stylesheet" href="lobby.css">
+</head>
+<body>
+<main>
+	<header><h1>OpenCiv4 server</h1><nav id="who"></nav></header>
+	<p id="said" role="status"></p>
+	<section id="enter" class="panel" hidden><p id="why"></p><nav></nav></section>
+	<section id="player" class="panel" hidden><p>You are signed in. The games are played at <a id="page"></a>: choose this server there.</p></section>
+	<div id="admin" hidden>
+		<p id="numbers"></p>
+		<h2>Games</h2>
+		<div class="wide"><table>
+			<thead><tr><th>Name</th><th>Settings</th><th>Turn</th><th>Players</th><th></th></tr></thead>
+			<tbody id="games"></tbody>
+		</table></div>
+		<h2>Who may make games</h2>
+		<form id="options">
+			<label>Allowed <select name="Creates"><option value="all">everybody signed in</option><option value="approved">who an administrator lets</option><option value="admins">administrators only</option></select></label>
+			<label>Games a player may have <input name="Made" type="number" min="1" max="100" required></label>
+			<label>Running at once <input name="Running" type="number" min="1" max="100" required></label>
+			<button>Save</button>
+		</form>
+		<h2>Players</h2>
+		<div class="wide"><table>
+			<thead><tr><th>Name</th><th>Signs in with</th><th>Makes games</th><th>Games, running at once</th><th>Seats</th><th>Last here</th><th></th></tr></thead>
+			<tbody id="players"></tbody>
+		</table></div>
+		<h2>Copies of this server</h2>
+		<p>A copy is one file with the players, the games and their saves. What players keep here of games they play alone is not in it. The server makes one a day and keeps the last seven. Keep one somewhere else, too.</p>
+		<nav id="copy"></nav>
+		<ul id="copies"></ul>
+	</div>
+	<details id="discord" hidden>
+		<summary>Signing in with Discord</summary>
+		<ol>
+			<li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noopener">Discord's page for applications</a> and press <b>New Application</b>. Players see its name when they sign in.</li>
+			<li>Under <b>OAuth2</b>, add this as a redirect: <code id="back"></code></li>
+			<li>On the same page, switch on <b>Public Client</b> and save.</li>
+			<li>Copy the <b>Client ID</b> into this field (empty: no sign-in with Discord):</li>
+		</ol>
+		<form><label>Client ID <input name="ID" inputmode="numeric" autocomplete="off"></label><button>Save</button></form>
+	</details>
+</main>
+<script src="server.js"></script>
+</body>
+</html>

@@ -5,6 +5,8 @@
 // them (the DLL gives orders to that list: CvGame::selectionListMove and friends, and picks
 // the next unit to move with it). Void methods are no-ops in the generated base.
 
+#include "Told.h"
+
 #include <atomic>
 #include <bitset>
 #include <chrono>
@@ -104,6 +106,25 @@ namespace oc4::host
 		float lookAtBattleDirX = 0;
 		bool releaseCamera = false;
 		void releaseLockedCamera() override { releaseCamera = true; }
+		// The whole game replaced in place while it is played (GameSession::heal): what is open and
+		// selected stays, but for units and cities that are no longer there; all is drawn anew.
+		void beforeReplaced();
+		void afterReplaced();
+		// A referee who watches (Utility::Hosts): the game carries out a player's order as if that player were at the screen, and what
+		// it does to the screen for them is taken back here.
+		struct Aside
+		{
+			int lookAtX, lookAtY, endTurnCounter, cycleSelectionCounter;
+			float lookAtPointX, lookAtPointY, lookAtJumpDistance;
+			bool lookAtBattleZoom, releaseCamera, endTurnMessage, forcePopup, hasMovedUnit, combatFocus, cityScreen;
+			InterfaceModeTypes mode;
+			InterfaceVisibility show;
+			std::vector<IDInfo> cities;
+		};
+		Aside aside();
+		void takeBack(const Aside& before);
+		PlayerTypes watched = NO_PLAYER; // (whose messages the referee is shown)
+		std::atomic<bool> refereeMenu = false, refereeStops = false; // (asked for: the referee's window, python/oc4watch.py; to host no more)
 		bool isSelected(const CvUnit* pUnit) const { return selected(pUnit); }
 		void lookAtCityOffset(int iCity) override;
 		// The scripts' CyInterface.lookAtCityBuilding (CvWonderMovieScreen, before a wonder's,
@@ -388,8 +409,15 @@ namespace oc4::host
 		// The game menu's way out to the main menu (a save to load there, or none): for whoever
 		// plays the game to do.
 		std::function<void(const std::string& load)> onExitToMainMenu;
+		// A button of ours in the game's menu, before its last one: what it says ("" none), and what it does.
+		std::function<std::wstring()> menuExtra;
+		std::function<void()> onMenuExtra;
+		std::function<std::wstring()> menuExtra2; // (and one more, before it)
+		std::function<void()> onMenuExtra2;
 		void exitingToMainMenu(const char* szLoadFile) override
 		{
+			if (Told::looking())
+				return;
 			m_exiting = true;
 			if (onExitToMainMenu)
 				onExitToMainMenu(szLoadFile ? szLoadFile : "");
@@ -503,6 +531,7 @@ namespace oc4::host
 		int m_endTurnCounter = 0, m_cycleSelectionCounter = 0;
 		bool m_combatFocus = false;
 		std::optional<IDInfo> m_focusAttacker;
+		std::optional<IDInfo> m_lastSelectedId; // (while the game is replaced under the interface)
 
 		Popup* popupOf(CvPopup* pPopup) { return reinterpret_cast<Popup*>(pPopup); }
 		void closePopup();
@@ -589,6 +618,7 @@ namespace oc4::host
 		{
 			uint64_t serial = 0;
 			IDInfo attacker, defender;
+			bool hides[2]{}; // (whether each hides whose it is: a privateer)
 			int attackerX = 0, attackerY = 0, defenderX = 0, defenderY = 0;
 			struct Round
 			{
@@ -629,6 +659,19 @@ namespace oc4::host
 			std::chrono::steady_clock::time_point start;
 		};
 		static std::vector<Action> actions();
+		// A hidden game (Told.h): all of these since the last time, on the referee, and a player's program shown theirs.
+		struct Seen
+		{
+			std::vector<Movement> walks;
+			std::vector<Battle> battles;
+			std::vector<Action> actions;
+			std::vector<Founding> foundings;
+		};
+		static Seen takeSeen();
+		// The referee watches: what is shown is kept apart from what the players are still to be told.
+		static void setApart(bool on);
+		static bool apart();
+		static void show(Seen seen);
 		// While one is on the game is updated once a battle slice, as its animation goes:
 		// true while it is not yet time for the next update (false: go, counted).
 		static bool battleWait();

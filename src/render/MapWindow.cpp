@@ -22,11 +22,13 @@
 #include "media/Movie.h"
 
 #include <SDL3/SDL_dialog.h>
+#include <SDL3/SDL_clipboard.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_misc.h>
 #include <SDL3/SDL_mouse.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_video.h>
@@ -105,18 +107,23 @@ namespace oc4::render
 			overlay->setArt(&art);
 			// The game's interface theme: the screens' and the popups' look, the text's face (the
 			// game's own Sylfaen, from its folders or Wine's, where the system lacks it).
-			const bool themed = theme.load(assets.layerRoots());
+			readTheme();
 			overlay->addFontFolders(theme.fontFolders());
-			if (themed)
-			{
-				std::array<float, 5> sizes{};
-				for (int i = 0; i < 5; ++i)
-					sizes[size_t(i)] = theme.font(i).size;
-				overlay->setFonts(theme.font(2).family, sizes);
-			}
 			camera.yaw = yaw;
 			if (window)
 				SDL_ShowWindow(window);
+		}
+
+		void readTheme()
+		{
+			themeFile = resolver.artTheme();
+			if (!theme.load(resolver.layerRoots(), themeFile))
+				return;
+			std::array<float, 5> sizes{};
+			for (int i = 0; i < 5; ++i)
+				sizes[size_t(i)] = theme.font(i).size;
+			overlay->setFonts(theme.font(2).family, sizes);
+			overlay->setMapFont(theme.commonRead() ? L"Sylfaen" : L"");
 		}
 
 		~Impl()
@@ -294,6 +301,7 @@ namespace oc4::render
 		std::vector<std::pair<int, int>> selectedCities; // (their bars glow)
 		ButtonArt art;
 		Theme theme;
+		std::filesystem::path themeFile; // (the art pack's fonts and colours it was read with)
 		PopupPanel popup;
 		std::function<std::string(int)> popupHelp;
 		bool busy = false; // the game runs on another thread: nothing asked of it
@@ -301,6 +309,9 @@ namespace oc4::render
 		int maxFrameRate = 0; // (0: no cap)
 		int renderScale = 100; // (the map's per cent of the window's width and height)
 		std::chrono::steady_clock::time_point nextFrame{};
+		bool drawHidden = false; // (a page nobody sees draws as fast as it can, as before the option)
+		int framesDrawn = 0;
+		std::chrono::steady_clock::time_point lastDrawn{};
 		std::function<bool(int, int, int)> uiWheel; // the screens' (a table or list scrolled)
 		bool downOnPopup = false;
 		UiLayer ui;
@@ -948,7 +959,7 @@ namespace oc4::render
 				return false;
 			if (k == key::Return || k == key::Space)
 			{
-				if (!ui.keyChoice())
+				if (!ui.keyChoice() && !ui.chooseLitLine())
 					return false;
 				uiClicks.push_back({ ui.useKeyChoice(), false, shift, false, false });
 				return true;
@@ -1398,8 +1409,8 @@ namespace oc4::render
 		{
 			auto& o = view->options;
 			const auto [shift, ctrl, alt] = held;
-			// A popup takes the keys (Esc closes it, Enter is its OK).
-			if (popup.active() && !ctrl)
+			// A popup takes the keys (Esc closes it, Enter is its OK), but for Pause: a multiplayer game is paused whatever is up.
+			if (popup.active() && !ctrl && k != key::Pause)
 			{
 				if (k == key::Back)
 					popup.character(L'\b');
@@ -1410,8 +1421,24 @@ namespace oc4::render
 				popup.key(k == key::Tab && shift ? key::Up : k);
 				return;
 			}
-			// An edit box of the screens: its keys (the characters come as text).
-			if (uiTextFocus && !ctrl && !alt)
+			// An edit box of the screens: Ctrl+V types what is on the clipboard (its first line),
+			if (uiTextFocus && ctrl && !alt && k == 'V')
+			{
+				if (char* text = SDL_GetClipboardText())
+				{
+					for (const wchar_t c : widen(text))
+					{
+						if (c == L'\r' || c == L'\n')
+							break;
+						if (c >= L' ')
+							uiTyped += c;
+					}
+					SDL_free(text);
+				}
+				return;
+			}
+			// and its keys (the characters come as text).
+			if (uiTextFocus && !ctrl && !alt && k != key::Pause)
 			{
 				if (k == key::Back || k == key::Return || k == key::Escape)
 					uiTyped += wchar_t(k == key::Back ? L'\b' : k == key::Return ? L'\r' : L'\x1b');
@@ -1859,11 +1886,25 @@ namespace oc4::render
 					move += right * -1;
 			}
 			// The mouse at the window's edge scrolls the map that way, as the original's does.
-			if (float fx = 0, fy = 0; edgeScroll && mouseX >= 0 && !popup.active() && SDL_GetMouseFocus() == window)
+			if (edgeScroll && !popup.active())
 			{
-				SDL_GetMouseState(&fx, &fy);
+				EdgeScrollMove e;
 				const float density = SDL_GetWindowPixelDensity(window);
-				const EdgeScrollMove e = edgeScrollMove(true, int(fx * density), int(fy * density), int(renderer->width()), int(renderer->height()));
+				if (float fx = 0, fy = 0; mouseX >= 0 && SDL_GetMouseFocus() == window)
+				{
+					SDL_GetMouseState(&fx, &fy);
+#ifdef __EMSCRIPTEN__
+					const int band = int(std::lround(kEdgeScrollBandWeb * density));
+#else
+					const int band = kEdgeScrollBand;
+#endif
+					e = edgeScrollMove(true, int(fx * density), int(fy * density), int(renderer->width()), int(renderer->height()), band);
+				}
+#ifdef __EMSCRIPTEN__
+				// (left across an edge: on that way until it comes back, or a button or a key is pressed: shell.html)
+				else
+					e = edgeScrollOut(MAIN_THREAD_EM_ASM_INT({ return Module.oc4EdgeOut ?? 4; }));
+#endif
 				if (e.y)
 					move += forward * float(e.y);
 				if (e.x)
@@ -2530,6 +2571,7 @@ namespace oc4::render
 			}
 			for (const auto& s : plotMarks.signs)
 			{
+				const Overlay::MapFont mapFont(*overlay);
 				float sx = 0, sy = 0, depth = 0;
 				// (its pointer's tip on the plot's middle, on the ground: seen in Wine, the unit gallery's
 				// signs among the units and in the city view keep their distance from the figures round
@@ -3317,6 +3359,20 @@ namespace oc4::render
 				h.head->update(dt);
 			for (auto& [key, m] : models)
 				m.view->update(dt);
+#ifdef __EMSCRIPTEN__
+			// A page nobody sees (its tab behind another, its window minimised): the browser shows none of its pictures, and
+			// the wait for the screen ends at once there, so it drew them as fast as it could: 1.7 processor cores for a new
+			// game, against 0.3 when shown (docs/performance-plan.md). One picture a second now, and the game goes on at a
+			// 60 Hz screen's pace: its updates above, the animations a battle waits for among them, and the caller's (a
+			// player who hosts the others plays on). (the first pictures are drawn in any case: the page waits for them)
+			if (window && !drawHidden && framesDrawn >= 3 && now - lastDrawn < std::chrono::seconds(1) && EM_ASM_INT({ return typeof document !== 'undefined' && document.hidden ? 1 : 0; }))
+			{
+				emscripten_sleep(16); // (the page's timers are a worker's while it is hidden, tools/wasm/shell.html: not slowed down)
+				return;
+			}
+			lastDrawn = now;
+			++framesDrawn;
+#endif
 			render();
 			renderer->present();
 			// (a frame cap: the next frame no sooner than its share of the second after this one)
@@ -3464,37 +3520,6 @@ namespace oc4::render
 		return m->open;
 	}
 
-	std::optional<std::filesystem::path> MapWindow::pickFile(const char* filterName, const char* extensions)
-	{
-		if (!m->window)
-			return std::nullopt;
-		struct Picked
-		{
-			std::atomic<bool> done{ false };
-			std::string file;
-		} picked;
-		const SDL_DialogFileFilter filter{ filterName, extensions };
-		SDL_ShowOpenFileDialog(
-			[](void* user, const char* const* files, int) {
-				auto* p = static_cast<Picked*>(user);
-				if (files && files[0])
-					p->file = files[0];
-				p->done = true;
-			},
-			&picked, m->window, &filter, 1, nullptr, false);
-		// (the window's own events wait: a click behind the dialog is not the menu's)
-		while (!picked.done)
-		{
-			for (SDL_Event e; SDL_PollEvent(&e);)
-				if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-					m->onEvent(e);
-			SDL_Delay(15);
-		}
-		if (picked.file.empty())
-			return std::nullopt;
-		return std::filesystem::path(std::u8string(picked.file.begin(), picked.file.end()));
-	}
-
 	void MapWindow::setMap(const MapSnapshot& snapshot, int focusX, int focusY, bool first)
 	{
 		m->view->setMap(snapshot);
@@ -3568,6 +3593,13 @@ namespace oc4::render
 		m->updateTitle();
 	}
 	bool MapWindow::takeTurnRequest() { return std::exchange(m->turnRequest, false); }
+	void MapWindow::copyText(const std::string& text) { SDL_SetClipboardText(text.c_str()); }
+	void MapWindow::openPage(const std::string& address)
+	{
+		// (web pages only: the same call opens files and programs)
+		if (address.starts_with("https://") || address.starts_with("http://"))
+			SDL_OpenURL(address.c_str());
+	}
 	void MapWindow::setStatus(const std::string& text)
 	{
 		m->status = text;
@@ -3703,6 +3735,26 @@ namespace oc4::render
 		setFullscreen(g.fullscreen);
 	}
 
+	void MapWindow::setArtParts(uint32_t parts)
+	{
+		if (parts == m->resolver.artParts())
+			return;
+		const auto start = std::chrono::steady_clock::now();
+		const std::vector<std::string> keys = m->resolver.setArtParts(parts);
+		if (keys.empty())
+			return;
+		m->renderer->reloadTextures(m->resolver, keys);
+		m->art.forget(keys);
+		m->view->reloadArt(keys);
+		if (m->resolver.artTheme() != m->themeFile)
+		{
+			m->readTheme();
+			m->ui.themeChanged();
+			m->popup.themeChanged();
+		}
+		std::printf("  art parts %x: %zu files, %.0f ms\n", parts, keys.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+	}
+
 	void MapWindow::setFullscreen(bool on)
 	{
 		if (!m->window || on == m->fullscreen)
@@ -3811,6 +3863,7 @@ namespace oc4::render
 	}
 	void MapWindow::setEdgeScroll(bool on) { m->edgeScroll = on; }
 	void MapWindow::setMaxFrameRate(int fps) { m->maxFrameRate = std::clamp(fps, 0, 1000); }
+	void MapWindow::setDrawHidden(bool on) { m->drawHidden = on; }
 	void MapWindow::setRenderScale(int percent) { m->renderScale = std::clamp(percent, 25, 100); }
 	void MapWindow::setSoundHandler(std::function<void(const std::string& tag, float x, float y)> handler)
 	{

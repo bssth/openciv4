@@ -1,4 +1,4 @@
-// In the browser: the player's Civ4 folder, copied once into the browser's storage, at /civ4; saves and settings at /documents.
+// In the browser: the player's Civ4 folder, copied once into the browser's storage, at /civ4 (start.js copies it); saves and settings at /documents.
 const civ4Files = {
 	WINDOW: 1 << 20,
 	shared: null,
@@ -78,96 +78,21 @@ const civ4Files = {
 	},
 };
 
-// What the game reads, but for mods and the intro films (0.2 GB), which are not played.
-function civ4Wanted(path) {
-	return /^((Warlords|Beyond the Sword)\/)?(Assets|PublicMaps|Resource)\//i.test(path) && !/\/Movies\/Intros\//i.test(path);
-}
-
-// Whether the files are here, copied before the movies were among them.
-async function civ4WithoutMovies() {
-	try {
-		const index = await (await navigator.storage.getDirectory()).getFileHandle('civ4.json');
-		return !/\.bik"/i.test(await (await index.getFile()).text());
-	} catch {
-		return false; // (nothing copied yet)
-	}
-}
-
-// The folder's files; none when `without`, the other button, is chosen.
-function askForCiv4(message, without) {
-	return new Promise(resolve => {
-		const panel = document.createElement('div');
-		panel.id = 'import';
-		panel.innerHTML = '<p></p><label>Choose the folder… <input type="file" webkitdirectory hidden></label>';
-		panel.firstChild.textContent = message;
-		const input = panel.querySelector('input');
-		if (without) {
-			const button = document.createElement('button');
-			button.textContent = without;
-			button.onclick = () => {
-				panel.remove();
-				resolve(null);
-			};
-			panel.append(' ', button);
-		}
-		// The browser lists the whole folder before it hands it over.
-		input.onclick = () => Module.setStatus('Reading the folder…');
-		input.oncancel = () => Module.setStatus('');
-		input.onchange = () => {
-			const files = [...input.files].map(f => [f.webkitRelativePath.replace(/^[^/]*\//, ''), f]).filter(([path]) => civ4Wanted(path));
-			panel.remove();
-			resolve(files);
-		};
-		document.getElementById('start').prepend(panel);
-	});
-}
-
-Module['preRun'] = [].concat(Module['preRun'] || [], () => {
-	if (!Module['arguments'].length)
-		Module['arguments'].push('--civ4', '/civ4', '--python-home', '/python', '--menu');
-	civ4Files.shared = new SharedArrayBuffer(16 + civ4Files.WINDOW);
-	const gigabytes = bytes => (bytes / 1e9).toFixed(2);
-	const intro = 'openciv4 plays with the files of your own Civilization IV: Beyond the Sword. Choose the folder it is installed in ' +
-		'(with Assets, Warlords and Beyond the Sword in it): its files are copied into this browser\'s storage, once, and are sent nowhere.';
-	const worker = new Worker('civ4-files-worker.js');
-	const ask = async (message, without) => {
-		Module.setStatus('');
-		for (;;) {
-			const files = await askForCiv4(message, without);
-			if (!files) {
-				localStorage.setItem('oc4NoMovies', '1');
-				Module.setStatus('Starting…');
-				worker.postMessage({ shared: civ4Files.shared });
-				return;
-			}
-			const has = folder => files.some(([path]) => path.startsWith(folder));
-			if (has('Assets/') && has('Warlords/Assets/') && has('Beyond the Sword/Assets/')) {
-				// A File's size is slow to ask for the first time (and to send unasked), and it holds the page up.
-				let total = 0;
-				for (let i = 0; i < files.length; i += 100) {
-					Module.setStatus(`Reading the folder: ${i} of ${files.length} files`, i / files.length);
-					await new Promise(resolve => setTimeout(resolve));
-					for (const [, file] of files.slice(i, i + 100))
-						total += file.size;
-				}
-				Module.setStatus('Copying the game\'s files…', 0);
-				await navigator.storage.persist();
-				worker.postMessage({ shared: civ4Files.shared, files, total });
-				return;
-			}
-			message = 'That folder is not it: it has no Assets, Warlords/Assets and Beyond the Sword/Assets. ' + intro;
-		}
-	};
+Module['preRun'] = [].concat(Module['preRun'] || [], async () => {
 	addRunDependency('civ4');
+	try {
+		await Module['oc4Mods']?.(Module['arguments']);
+	} catch (e) {
+		Module['oc4Ended']('The mod\'s files could not be loaded: ' + e.message);
+		throw e;
+	}
+	civ4Files.shared = new SharedArrayBuffer(16 + civ4Files.WINDOW);
+	const worker = new Worker('civ4-files-worker.js');
 	worker.onmessage = ({ data }) => {
-		if (data.total)
-			Module.setStatus(`Copying the game's files: ${gigabytes(data.done)} of ${gigabytes(data.total)} GB`, data.done / data.total);
-		else if (data.storing)
-			Module.setStatus('Storing the files…');
-		else if (data.error)
-			ask(`The game's files could not be copied or opened: ${data.error}. ${intro}`);
+		if (data.error)
+			Module['oc4Ended'](`The game's files could not be opened: ${data.error}.`);
 		else if (!data.index)
-			ask(intro);
+			Module['oc4Ended']('The game\'s files are not in this browser any more. Choose the folder again.');
 		else {
 			Module.setStatus('Starting…');
 			FS.mkdirTree('/civ4');
@@ -183,29 +108,77 @@ Module['preRun'] = [].concat(Module['preRun'] || [], () => {
 				civ4Stores().forEach(m => { m.idbPersistState = 0; });
 				if (e)
 					console.error('saved games:', e);
+				FS.mkdirTree('/documents/My Games/Beyond the Sword/Saves'); // (BUG looks for it as it starts, before anything was saved)
+				Module['oc4StorageRead']?.(); // (one syncfs reads every mount's storage, a mod's settings too)
 				await Module['oc4Folder'].start();
 				removeRunDependency('civ4');
 			});
 		}
 	};
-	civ4WithoutMovies().then(missing => {
-		if (missing && !localStorage.getItem('oc4NoMovies'))
-			ask('The game\'s movies play here now, but your files were copied without them. Choose the folder of your Civilization IV: ' +
-				'Beyond the Sword again to copy its files once more, with the movies (0.4 GB more).', 'Play without the movies');
-		else
-			worker.postMessage({ shared: civ4Files.shared });
-	});
+	worker.postMessage({ shared: civ4Files.shared });
 });
+
+// main() waits for the page through JSPI (the next frame, a pause, the graphics card), its call stack put aside meanwhile. A browser keeps a stack that
+// was put aside until it has gone on to its end, and with it all of the program's memory: a wait that is open when the program is left has to end.
+const civ4Waits = new Set(); // (how to end each that is open)
+let civ4Gone = null; // the program is left: what its waits end with
+if (typeof document !== 'undefined' && WebAssembly.Suspending) { // (the threads never wait this way)
+	const Suspending = WebAssembly.Suspending;
+	WebAssembly.Suspending = function (work) {
+		return new Suspending((...args) => {
+			if (civ4Gone)
+				throw civ4Gone;
+			const answer = work(...args);
+			return typeof answer?.then !== 'function' ? answer : new Promise((go, end) => {
+				civ4Waits.add(end);
+				answer.then(go, end).finally(() => civ4Waits.delete(end));
+			});
+		});
+	};
+}
+
+// The program is left for good: its threads end with it (WebWaits.cpp says why they have to be told), and main() ends where it waits. By a trap of
+// WebAssembly's own: another error would run the destructors of all that main() has, and they wait for threads that are gone.
+addEventListener('pagehide', ({ persisted }) => {
+	if (persisted || typeof _oc4_left === 'undefined')
+		return;
+	Atomics.store(HEAP32, _oc4_left() >>> 2, 1);
+	civ4Left = true; // (main()'s end is not the player's news)
+	try {
+		___trap();
+	} catch (trap) {
+		civ4Gone = trap;
+	}
+	for (const end of civ4Waits)
+		end(civ4Gone);
+});
+addEventListener('unhandledrejection', e => civ4Gone && e.reason === civ4Gone && e.preventDefault());
 
 // The folders kept in the browser's storage.
 function civ4Stores() {
 	return FS.getMounts(FS.root.mount).filter(m => m.idbPersistState !== undefined);
 }
 
-// The program started again with other arguments is the page loaded again, once the saves are stored: IDBFS does that by
-// itself, and one more syncfs beside it could delete what the other just stored.
-Module['startAgain'] = async args => {
+// The program started again with other arguments, or ended: a matter of the page around this frame (start.js), once the saves are stored. IDBFS
+// does that by itself, and one more syncfs beside it could delete what the other just stored.
+async function civ4Stored() {
 	for (let i = 0; i < 1000 && civ4Stores().some(m => m.idbPersistState); ++i)
 		await new Promise(resolve => setTimeout(resolve, 10));
-	location.search = new URLSearchParams(args.map(a => ['arg', a])).toString();
+}
+let civ4Left = false; // (what comes first counts)
+Module['startAgain'] = async args => {
+	if (civ4Left)
+		return;
+	civ4Left = true;
+	parent.oc4Page.start(args, civ4Stored());
+};
+// (the menu's line about a new version, and what notice.js waits for before the page is loaded again)
+Module['oc4Renew'] = () => parent.oc4Page.notice.back();
+Module['oc4Stored'] = civ4Stored;
+Module['oc4Ended'] = async why => {
+	if (civ4Left)
+		return;
+	civ4Left = true;
+	await civ4Stored().catch(() => {});
+	parent.oc4Page.ended(why);
 };

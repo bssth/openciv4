@@ -70,8 +70,8 @@ namespace oc4::render
 			}
 			return ends.empty() ? std::wstring() : markup.substr(0, ends[0]) + std::wstring(dots);
 		}
-		constexpr Color kSetupPanel{ 0.075f, 0.115f, 0.17f }, kSetupField{ 0.11f, 0.17f, 0.235f },
-			kSetupHover{ 0.17f, 0.24f, 0.32f }, kSetupBorder{ 0.36f, 0.43f, 0.49f }, kSetupGold{ 0.83f, 0.70f, 0.46f };
+		constexpr Color kSetupPanel{ 0.145f, 0.19f, 0.345f }, kSetupField{ 0.215f, 0.28f, 0.475f },
+			kSetupHover{ 0.30f, 0.385f, 0.62f }, kSetupBorder{ 0.50f, 0.59f, 0.82f }, kSetupGold{ 0.93f, 0.81f, 0.50f };
 
 		// The built-in panel styles that draw nothing (PANEL_STYLE_EMPTY, PANEL_STYLE_EXTERNAL).
 		bool emptyPanel(const std::string& style)
@@ -98,87 +98,92 @@ namespace oc4::render
 		}
 	}
 
+	void UiLayer::readTheme()
+	{
+		if (!m_theme.loaded())
+			return;
+		m_fontsRead = true;
+		for (int i = 0; i < 5; ++i)
+			m_sizes[size_t(i)] = m_theme.font(i).size;
+		m_tooltip = m_theme.skin("GFC_Control_StandardToolTip_Style", "GFC_CtrlTheme_Bitmap_Control_ToolTip_Skin_Inner_Default");
+		m_listBorder = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorder_Skin");
+		m_listThinBorder = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemThinBorder_Skin");
+		m_listBorderGlow = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorderGlow_Skin");
+		m_listFill = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFill_Skin");
+		m_listFillGlow = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFillGlow_Skin");
+		// (a tree's boxes before its groups: Civ4Theme_Tree.thm, tree_icons.tga)
+		m_treeBox[0] = m_theme.skin("GFC_Control_StandardTreeTable_Style", "GFC_CtrlTheme_Bitmap_Control_Tree_Skin_Indent_ClosedBox_Default");
+		m_treeBox[1] = m_theme.skin("GFC_Control_StandardTreeTable_Style", "GFC_CtrlTheme_Bitmap_Control_Tree_Skin_Indent_OpenBox_Default");
+		const auto tinted = [&](const Theme::Skin& skin, Color c) {
+			Theme::Skin out = skin;
+			for (Theme::Layer& l : out)
+				l.image = m_theme.modulate(l.image, c);
+			return out;
+		};
+		// (pressed: the fill in a blue half over it; pulsing: a little blue inside, the ring from a
+		// deep to a light blue, a blue halo round it; Wine's colours)
+		m_listPress = tinted(m_listFill, { 0.27f, 0.26f, 0.77f });
+		// (disabled: everything inside the ring and the ring itself half way to black, as Wine draws
+		// a worker's farm and railroad it cannot build; not the theme's ItemDisable, a white wash)
+		m_listDisable = tinted(m_listFill, { 0, 0, 0 });
+		m_pulseInside = tinted(m_listFill, { 0, 0.35f, 1 });
+		m_pulseDeep = tinted(m_listBorder, { 0.13f, 0.45f, 1 });
+		m_pulseLight = tinted(m_listBorder, { 0.01f, 0.59f, 1 });
+		m_pulseHalo = m_listBorderGlow;
+		for (Theme::Layer& l : m_pulseHalo)
+			l.image = m_theme.glow(l.image, { 0, 0.31f, 1 });
+		if (const Theme::Panel* p = m_theme.panel("PANEL_STYLE_HUD_HELP"))
+			m_hudHelp = p->inner;
+		m_combo.read(m_theme);
+		m_edit.read(m_theme);
+		// The scroll bars: the standard one (GFC_Control_StandardScroll_Style) and the pull down
+		// list's (the combo box's), each with its arrows, shaft and grip.
+		constexpr std::string_view bs = "GFC_CtrlTheme_Bitmap_Control_Button_Skin_";
+		const auto barSkin = [&](std::string_view style, std::string_view state) { return m_theme.skin(style, std::string(bs) + std::string(state)); };
+		constexpr std::array<std::string_view, 3> states{ "Default", "Rollover", "Press" };
+		for (size_t look = 0; look < 4; ++look)
+		{
+			BarLook& b = m_bar[look];
+			const std::string prefix = look == 0 ? "SF_CtrlTheme_Civ4_Control_Scroll_" : look == 1 ? "SF_CtrlTheme_Civ4_Control_ComboBox_Standard_Scroll_" :
+				look == 2 ? "SF_CtrlTheme_Civ4_Control_AltTable_Standard_Scroll_" : "SF_CtrlTheme_Civ4_Control_Table_Standard_Scroll_";
+			const std::string scroll = look == 0 ? "GFC_Control_StandardScroll_Style" : prefix + "Style";
+			for (size_t d = 0; d < 2; ++d)
+			{
+				const std::string shaft = std::string("GFC_CtrlTheme_Bitmap_Control_Scroll_Skin_") + (d == 0 ? "VShaft_" : "HShaft_");
+				b.shaft[d] = { m_theme.skin(scroll, shaft + "Default"), m_theme.skin(scroll, shaft + "Press") };
+				const std::string grip = look == 3 ? std::string("SF_CtrlTheme_Civ4_Control_Table_Standard_scroll_table_") + (d == 0 ? "vGrip" : "hGrip") + "_Style" :
+					prefix + (d == 0 ? "VGrip" : "HGrip") + (look == 0 ? "Button_Style" : "_Style");
+				for (size_t k = 0; k < 3; ++k)
+					b.grip[d][k] = barSkin(grip, states[k]);
+			}
+			constexpr std::array<std::string_view, 4> arrows{ "UpButton", "DownButton", "LeftButton", "RightButton" };
+			for (size_t a = 0; a < 4; ++a)
+				for (size_t k = 0; k < 3; ++k)
+					b.arrow[a][k] = barSkin(prefix + std::string(arrows[a]) + "_Style", states[k]);
+		}
+		constexpr std::string_view slider = "GFC_Control_StandardSlider_Style";
+		for (size_t d = 0; d < 2; ++d)
+		{
+			const std::string track = std::string("GFC_CtrlTheme_Bitmap_Control_Slider_Skin_") + (d == 0 ? "VTrack" : "HTrack");
+			m_sliderTrack[d] = { m_theme.skin(slider, track + "_Inner_Default"), m_theme.skin(slider, track + "_Inner_Disable") };
+			m_sliderFill[d] = { m_theme.skin(slider, track + "_Fill_Default"), m_theme.skin(slider, track + "_Fill_Disable") };
+			const std::string_view grip = d == 0 ? "SF_CtrlTheme_Civ4_Control_Slider_VGripButton_Normal_Style" : "SF_CtrlTheme_Civ4_Control_Slider_HGripButton_Normal_Style";
+			m_sliderGrip[d] = { m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Default"),
+				m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Rollover"), m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Press"),
+				m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Disable") };
+			// (each one's last layer is the keyboard focus's light, SF_CtrlTheme_Civ4_Control_Color_Focus:
+			// in Wine on the one slider that has it, the others without)
+			for (size_t g = 0; g < 3; ++g)
+				if (m_sliderGrip[d][g].size() > 1)
+					m_sliderGrip[d][g].pop_back();
+		}
+	}
+
 	void UiLayer::set(std::vector<MapWindow::UiItem> items)
 	{
 		m_items = std::move(items);
-		if (!m_fontsRead && m_theme.loaded())
-		{
-			m_fontsRead = true;
-			for (int i = 0; i < 5; ++i)
-				m_sizes[size_t(i)] = m_theme.font(i).size;
-			m_tooltip = m_theme.skin("GFC_Control_StandardToolTip_Style", "GFC_CtrlTheme_Bitmap_Control_ToolTip_Skin_Inner_Default");
-			m_listBorder = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorder_Skin");
-			m_listThinBorder = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemThinBorder_Skin");
-			m_listBorderGlow = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorderGlow_Skin");
-			m_listFill = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFill_Skin");
-			m_listFillGlow = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFillGlow_Skin");
-			// (a tree's boxes before its groups: Civ4Theme_Tree.thm, tree_icons.tga)
-			m_treeBox[0] = m_theme.skin("GFC_Control_StandardTreeTable_Style", "GFC_CtrlTheme_Bitmap_Control_Tree_Skin_Indent_ClosedBox_Default");
-			m_treeBox[1] = m_theme.skin("GFC_Control_StandardTreeTable_Style", "GFC_CtrlTheme_Bitmap_Control_Tree_Skin_Indent_OpenBox_Default");
-			const auto tinted = [&](const Theme::Skin& skin, Color c) {
-				Theme::Skin out = skin;
-				for (Theme::Layer& l : out)
-					l.image = m_theme.modulate(l.image, c);
-				return out;
-			};
-			// (pressed: the fill in a blue half over it; pulsing: a little blue inside, the ring from a
-			// deep to a light blue, a blue halo round it; Wine's colours)
-			m_listPress = tinted(m_listFill, { 0.27f, 0.26f, 0.77f });
-			// (disabled: everything inside the ring and the ring itself half way to black, as Wine draws
-			// a worker's farm and railroad it cannot build; not the theme's ItemDisable, a white wash)
-			m_listDisable = tinted(m_listFill, { 0, 0, 0 });
-			m_pulseInside = tinted(m_listFill, { 0, 0.35f, 1 });
-			m_pulseDeep = tinted(m_listBorder, { 0.13f, 0.45f, 1 });
-			m_pulseLight = tinted(m_listBorder, { 0.01f, 0.59f, 1 });
-			m_pulseHalo = m_listBorderGlow;
-			for (Theme::Layer& l : m_pulseHalo)
-				l.image = m_theme.glow(l.image, { 0, 0.31f, 1 });
-			if (const Theme::Panel* p = m_theme.panel("PANEL_STYLE_HUD_HELP"))
-				m_hudHelp = p->inner;
-			m_combo.read(m_theme);
-			m_edit.read(m_theme);
-			// The scroll bars: the standard one (GFC_Control_StandardScroll_Style) and the pull down
-			// list's (the combo box's), each with its arrows, shaft and grip.
-			constexpr std::string_view bs = "GFC_CtrlTheme_Bitmap_Control_Button_Skin_";
-			const auto barSkin = [&](std::string_view style, std::string_view state) { return m_theme.skin(style, std::string(bs) + std::string(state)); };
-			constexpr std::array<std::string_view, 3> states{ "Default", "Rollover", "Press" };
-			for (size_t look = 0; look < 4; ++look)
-			{
-				BarLook& b = m_bar[look];
-				const std::string prefix = look == 0 ? "SF_CtrlTheme_Civ4_Control_Scroll_" : look == 1 ? "SF_CtrlTheme_Civ4_Control_ComboBox_Standard_Scroll_" :
-					look == 2 ? "SF_CtrlTheme_Civ4_Control_AltTable_Standard_Scroll_" : "SF_CtrlTheme_Civ4_Control_Table_Standard_Scroll_";
-				const std::string scroll = look == 0 ? "GFC_Control_StandardScroll_Style" : prefix + "Style";
-				for (size_t d = 0; d < 2; ++d)
-				{
-					const std::string shaft = std::string("GFC_CtrlTheme_Bitmap_Control_Scroll_Skin_") + (d == 0 ? "VShaft_" : "HShaft_");
-					b.shaft[d] = { m_theme.skin(scroll, shaft + "Default"), m_theme.skin(scroll, shaft + "Press") };
-					const std::string grip = look == 3 ? std::string("SF_CtrlTheme_Civ4_Control_Table_Standard_scroll_table_") + (d == 0 ? "vGrip" : "hGrip") + "_Style" :
-						prefix + (d == 0 ? "VGrip" : "HGrip") + (look == 0 ? "Button_Style" : "_Style");
-					for (size_t k = 0; k < 3; ++k)
-						b.grip[d][k] = barSkin(grip, states[k]);
-				}
-				constexpr std::array<std::string_view, 4> arrows{ "UpButton", "DownButton", "LeftButton", "RightButton" };
-				for (size_t a = 0; a < 4; ++a)
-					for (size_t k = 0; k < 3; ++k)
-						b.arrow[a][k] = barSkin(prefix + std::string(arrows[a]) + "_Style", states[k]);
-			}
-			constexpr std::string_view slider = "GFC_Control_StandardSlider_Style";
-			for (size_t d = 0; d < 2; ++d)
-			{
-				const std::string track = std::string("GFC_CtrlTheme_Bitmap_Control_Slider_Skin_") + (d == 0 ? "VTrack" : "HTrack");
-				m_sliderTrack[d] = { m_theme.skin(slider, track + "_Inner_Default"), m_theme.skin(slider, track + "_Inner_Disable") };
-				m_sliderFill[d] = { m_theme.skin(slider, track + "_Fill_Default"), m_theme.skin(slider, track + "_Fill_Disable") };
-				const std::string_view grip = d == 0 ? "SF_CtrlTheme_Civ4_Control_Slider_VGripButton_Normal_Style" : "SF_CtrlTheme_Civ4_Control_Slider_HGripButton_Normal_Style";
-				m_sliderGrip[d] = { m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Default"),
-					m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Rollover"), m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Press"),
-					m_theme.skin(grip, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Disable") };
-				// (each one's last layer is the keyboard focus's light, SF_CtrlTheme_Civ4_Control_Color_Focus:
-				// in Wine on the one slider that has it, the others without)
-				for (size_t g = 0; g < 3; ++g)
-					if (m_sliderGrip[d][g].size() > 1)
-						m_sliderGrip[d][g].pop_back();
-			}
-		}
+		if (!m_fontsRead)
+			readTheme();
 		// (the screens are made again whenever something on them changes, often between a press
 		// and its release: the item pressed is the same one in the new list, and what is under the
 		// mouse is looked for again)
@@ -203,6 +208,22 @@ namespace oc4::render
 				m_barClick.reset();
 		}
 		m_hover = m_mouseX >= 0 ? hit(m_mouseX, m_mouseY) : m_hover < int(m_items.size()) ? m_hover : -1;
+		std::string page;
+		for (const Item& it : m_items)
+			if (it.style == "__menuLine")
+				page += it.text + '\n';
+		if (page != m_page)
+		{
+			m_page = page;
+			if (!page.empty())
+			{
+				if (m_keyHover)
+					m_hover = -1;
+				m_keyHover = false;
+				const auto was = m_pageLit.find(page);
+				m_litItem = was != m_pageLit.end() ? was->second : Item{};
+			}
+		}
 		// (the keyboard's choice: the same item, or what is now nearest it)
 		if (m_keyHover)
 		{
@@ -221,6 +242,45 @@ namespace oc4::render
 			if (m_keyHover)
 				m_keyItem = m_items[size_t(nearest)];
 		}
+		light();
+	}
+
+	void UiLayer::light()
+	{
+		m_lit = -1;
+		int first = -1, same = -1;
+		for (size_t i = 0; i < m_items.size(); ++i)
+		{
+			const Item& it = m_items[i];
+			// (at first the first line, or the ticked one: the language or the mod that is on now)
+			if (it.style == "__menuLine" && (first < 0 || it.state && !m_items[size_t(first)].state))
+				first = int(i);
+			if (it.interactive && it.kind == m_litItem.kind && it.text == m_litItem.text && it.x0 == m_litItem.x0 && it.y0 == m_litItem.y0)
+				same = int(i);
+		}
+		if (first < 0)
+		{
+			m_litItem = {};
+			return;
+		}
+		m_lit = m_hover >= 0 ? m_hover : same >= 0 ? same : first;
+		// (only a line is remembered: once the mouse leaves a tick box or a button the last line is lit again)
+		if (m_items[size_t(m_lit)].style == "__menuLine")
+		{
+			m_litItem = m_items[size_t(m_lit)];
+			m_pageLit[m_page] = m_litItem;
+		}
+	}
+
+	bool UiLayer::chooseLitLine()
+	{
+		if (m_lit < 0)
+			return false;
+		m_hover = m_lit;
+		m_keyHover = true;
+		m_keyItem = m_items[size_t(m_hover)];
+		m_mouseX = m_mouseY = -1;
+		return true;
 	}
 
 	std::vector<int> UiLayer::reachable() const
@@ -245,7 +305,7 @@ namespace oc4::render
 		for (const int i : items)
 		{
 			const Item& it = m_items[size_t(i)];
-			if (m_keyHover && i == m_hover)
+			if (i == (m_keyHover ? m_hover : m_lit))
 				from = int(rects.size());
 			rects.push_back({ std::min(it.x0, it.x1), it.y0, std::max(it.x0, it.x1), it.y1 });
 		}
@@ -256,6 +316,7 @@ namespace oc4::render
 		m_keyHover = true;
 		m_keyItem = m_items[size_t(m_hover)];
 		m_mouseX = m_mouseY = -1;
+		light();
 		return true;
 	}
 
@@ -323,7 +384,7 @@ namespace oc4::render
 	{
 		for (const Item& it : m_items)
 		{
-			if (!inside(it, x, y) || (!mainInterface && it.mainInterface))
+			if (!inside(it, x, y) || (!mainInterface && it.mainInterface && !it.besidePopup))
 				continue;
 			if (it.blocks)
 				return true; // (a screen over the map)
@@ -360,6 +421,7 @@ namespace oc4::render
 		m_mouseY = y;
 		m_hover = hit(x, y);
 		m_keyHover = false;
+		light();
 	}
 
 	float UiLayer::fontSize(int font) const
@@ -699,7 +761,7 @@ namespace oc4::render
 				if (underScreens)
 					underScreens();
 			}
-			const bool hot = int(i) == m_hover && it.enabled;
+			const bool hot = int(i) == (m_lit >= 0 ? m_lit : m_hover) && it.enabled;
 			const float x0 = it.x0, y0 = it.y0, x1 = it.x1, y1 = it.y1, w = x1 - x0, h = y1 - y0;
 			const float alpha = it.alpha * (it.enabled ? 1.0f : 0.45f);
 			if (it.clipped)
@@ -753,9 +815,10 @@ namespace oc4::render
 					const bool backdrop = it.style == "__setupBackdrop";
 					const bool frame = it.style == "__setupPanel";
 					const bool human = it.style == "__setupHuman";
-					const Color colour = backdrop ? Color{ 0.035f, 0.06f, 0.095f } : human ? kSetupHover :
-						it.style == "__setupBand" ? kSetupField : it.style == "__setupStripe" ? Color{ 0.09f, 0.14f, 0.20f } : kSetupPanel;
-					o.rect(x0, y0, x1, y1, colour, backdrop ? 0.93f : 1.0f, frame ? 4 : 0);
+					const Color colour = backdrop ? Color{ 0.05f, 0.07f, 0.15f } : human ? kSetupHover :
+						it.style == "__setupBand" ? kSetupField : it.style == "__setupStripe" ? Color{ 0.17f, 0.225f, 0.395f } : kSetupPanel;
+					// (the menu's picture shows through, as behind the opening menu's lines)
+					o.rect(x0, y0, x1, y1, colour, backdrop ? 0.30f : frame ? 0.88f : it.style == "__setupStripe" || it.style == "__setupBand" ? 0.75f : 1.0f, frame ? 4 : 0);
 					if (frame)
 						o.frame(x0, y0, x1, y1, kSetupBorder, 0.85f, 4, 1);
 					if (human)
@@ -845,6 +908,14 @@ namespace oc4::render
 					const std::wstring text = widen(it.text);
 					o.richText(text, (x0 + x1) / 2, y0 - 1 + (h - o.richHeight(text, 4096, m_sizes[4], false)) / 2, m_sizes[4], false,
 						hot ? Color{ 1, 229 / 255.0f, 121 / 255.0f } : kText, alpha, Overlay::Align::Center);
+					// (ours: a tick before the one in use, of the languages and the mods; the light is the selected line's alone)
+					if (it.state)
+					{
+						const Color blue{ 140 / 255.0f, 168 / 255.0f, 242 / 255.0f };
+						const float tx = (x0 + x1 - o.richWidth(text, m_sizes[4], false)) / 2 - 22, ty = y0 + h / 2 + 5;
+						o.line(tx, ty - 5, tx + 4, ty, blue, alpha, 2.5f);
+						o.line(tx + 4, ty, tx + 12, ty - 12, blue, alpha, 2.5f);
+					}
 					const int step = int(clock * 8) % 7;
 					for (int k = 0; hot && k < 3; ++k)
 						if (const int level = step - k; level >= 0 && level < 4)
@@ -1424,7 +1495,8 @@ namespace oc4::render
 		// The help for what is under the mouse, in the help area (growing up from it unless it
 		// expands down).
 		// (what the keyboard chose: the mouse's highlight alone is too faint to follow)
-		if (keyChoice())
+		// (the opening menu's own light is not)
+		if (keyChoice() && m_lit < 0)
 		{
 			const Item& it = m_items[size_t(m_hover)];
 			const float x0 = std::min(it.x0, it.x1), x1 = std::max(it.x0, it.x1);

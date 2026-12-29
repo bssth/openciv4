@@ -27,6 +27,12 @@ namespace oc4::render
 	{
 	public:
 		UiLayer(ButtonArt& art, Theme& theme) : m_art(art), m_theme(theme) {}
+		// The theme was loaded again.
+		void themeChanged()
+		{
+			m_namedSkins.clear();
+			readTheme();
+		}
 
 		void set(std::vector<MapWindow::UiItem> items);
 		bool active() const { return !m_items.empty(); }
@@ -47,6 +53,7 @@ namespace oc4::render
 		{
 			m_hover = item >= 0 && size_t(item) < m_items.size() ? item : -1;
 			m_mouseX = m_mouseY = -1;
+			light();
 		}
 		// The keyboard's choice, where the mouse is not: the nearest thing that can be used that
 		// way (round the far side with `wrap`); false if there is nothing. Moving the mouse ends it.
@@ -55,6 +62,8 @@ namespace oc4::render
 		bool moveChoice(NavDirection direction, bool wrap, const NavRect* within = nullptr);
 		bool keyChoice() const { return m_keyHover && m_hover >= 0; }
 		void clearKeyChoice() { m_keyHover = false; }
+		// The opening menu's line that is lit becomes the keyboard's choice, whoever lit it; false if there is none.
+		bool chooseLitLine();
 		// What it chose, about to be used: an open pull down's item hands the choice back to its box.
 		int useKeyChoice();
 		// The middle of what the keyboard has chosen.
@@ -102,6 +111,7 @@ namespace oc4::render
 			float a0 = 0, t0 = 0, t1 = 0, a1 = 0, g0 = 0, g1 = 0;
 			float r0 = 0, r1 = 0; // (where its grip can go: a little into the arrows)
 		};
+		void readTheme();
 		static BarParts barParts(const Item& it);
 		BarPart barPartAt(const Item& it, int x, int y) const;
 		void barStep(int x, int y);
@@ -162,6 +172,14 @@ namespace oc4::render
 		std::vector<Item> m_items;
 		int m_hover = -1, m_pressed = -1;
 		bool m_keyHover = false; // m_hover is the keyboard's
+		// With the opening menu's lines up one thing is always lit: what the mouse or the keys were on last, at first the
+		// first line, or the ticked one (-1: no such lines).
+		void light();
+		int m_lit = -1;
+		Item m_litItem;
+		// (each of its pages, by its lines' words, and what was lit there last: a page opens with its first line, and comes back with that one)
+		std::string m_page;
+		std::map<std::string, Item> m_pageLit;
 		std::optional<NavRect> m_keyWithin; // (the keys choose only in there, and from the main interface too)
 		Item m_keyItem;          // (to find it again when the items are made again)
 		Item m_pressedItem;          // (to find it again when the items are made again)

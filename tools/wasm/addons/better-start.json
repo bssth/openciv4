@@ -1,0 +1,16 @@
+{
+	"name": "Better Start",
+	"by": "MortenLyhr",
+	"link": "https://github.com/MortenLyhr/BetterStart",
+	"kind": "start",
+	"load": "BetterStart",
+	"tab": "BetterStartOptionsTab",
+	"about": [
+		"Better land around your starting place: food, hills, forest and a river.",
+		"De meilleures terres autour de ton départ : nourriture, collines, forêts, rivière.",
+		"Besseres Land um deinen Startplatz: Nahrung, Hügel, Wald und ein Fluss.",
+		"Terre migliori intorno alla tua partenza: cibo, colline, foreste e un fiume.",
+		"Mejores tierras alrededor de tu inicio: comida, colinas, bosque y un río."
+	],
+	"settings": ["BetterStart.ini", "BetterStart", { "Enabled": "True", "Ask At Start": "True", "Level": "0" }]
+}

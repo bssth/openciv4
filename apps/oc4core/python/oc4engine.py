@@ -51,6 +51,20 @@ def _knowOriginalsFolder(path):
 			return False
 	path.isfile = there
 
+	# Locked in on Windows (apps/oc4start) the game may look into Beyond the Sword, but not at My Games
+	# round it: BUG asks for that one first, was told no and looked no further. It is there when the
+	# folder in it is.
+	isdir = path.isdir
+
+	def folderThere(name):
+		if isdir(name):
+			return True
+		try:
+			return path.basename(path.normpath(name)).lower() == 'my games' and isdir(path.join(name, 'Beyond the Sword'))
+		except Exception:
+			return False
+	path.isdir = folderThere
+
 _knowOriginalsFolder(__import__('os').path)
 
 
@@ -130,7 +144,7 @@ def shuffleList(num, rand, shuffled):
 		shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
 
 
-# The cheat level, 0 without cheats: the game's own CvEventManager asks it in its debug
+# The cheat level, 0 without cheats and in a game with others: the game's own CvEventManager asks it in its debug
 # popups, and K-Mod's kind of BUG (AdvCiv) at every key, with an error on the screen each time where it is missing.
 def getChtLvl():
 	return oc4host.cheat_level()
@@ -309,3 +323,27 @@ if hasattr(_cpe, 'CyMap') and hasattr(_cpe.CyMap, 'rebuild'):
 		return _cyMapRebuild(self, int(iGridW), int(iGridH), int(iTop), int(iBottom), bool(bWrapX), bool(bWrapY), int(eWorldSize), int(eClimate),
 			int(eSeaLevel), int(iNumCustom or 0) if aeCustom is not None else 0, 0)
 	_cpe.CyMap.rebuild = _rebuild
+
+
+# The game core's members its library on Windows does not export to the engine, asked through its own Python API
+# (PythonHost::askCore): the same member, called here. Each takes the call's arguments as one tuple.
+def core_getNumTechInfos(argsList):
+	return _cpe.CyGlobalContext().getNumTechInfos()
+
+def core_getNumCivicInfos(argsList):
+	return _cpe.CyGlobalContext().getNumCivicInfos()
+
+def core_getNumReligionInfos(argsList):
+	return _cpe.CyGlobalContext().getNumReligionInfos()
+
+def core_isHiddenNationality(argsList):
+	return _cpe.CyGlobalContext().getUnitInfo(argsList[0]).isHiddenNationality()
+
+def core_isVassal(argsList):
+	return _cpe.CyGlobalContext().getTeam(argsList[0]).isVassal(argsList[1])
+
+def core_getSecretaryGeneral(argsList):
+	return _cpe.CyGlobalContext().getGame().getSecretaryGeneral(argsList[0])
+
+def core_isTeamAlive(argsList):
+	return int(_cpe.CyGlobalContext().getTeam(argsList[0]).isAlive())

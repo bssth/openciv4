@@ -6,6 +6,9 @@
 const oc4Folder = {
 	ROOT: '/documents/My Games',
 	PARTS: ['Beyond the Sword/Saves', 'openciv4/Saves'],
+	// The page's own start files of a multiplayer game (main.cpp's multiplayerFolder): what a host
+	// sent lies there as it came. Never to the player's disk, where other programs read saves.
+	OWN: /^openciv4\/Saves\/multi(\/|$)/i,
 	folder: null,
 	open: false,      // the page may read and write it now
 	trouble: '',
@@ -100,6 +103,8 @@ const oc4Folder = {
 				if (name === '.' || name === '..')
 					continue;
 				const inner = `${path}/${name}`, { mode, mtime } = FS.stat(`${this.ROOT}/${inner}`);
+				if (this.OWN.test(inner))
+					continue;
 				if (FS.isDir(mode))
 					walk(inner);
 				else if (/\.CivBeyondSword(WB)?Save$/i.test(name))
@@ -240,9 +245,9 @@ const oc4Folder = {
 			}
 			this.show();
 			if (message)
-				text.textContent = message;
+				text.textContent = typeof oc4Words === 'undefined' ? message : oc4Words.say(message);
 		};
-		const started = !!FS.analyzePath('/documents').exists;
+		const started = typeof FS !== 'undefined' && FS.analyzePath('/documents').exists; // (else the start page, start.js)
 		line.append(text, button);
 		this.lines.push({ text, button });
 		await this.find();
@@ -251,10 +256,11 @@ const oc4Folder = {
 	},
 
 	show() {
+		const say = text => typeof oc4Words === 'undefined' ? text : oc4Words.say(text); // (the start page's, words.js)
 		for (const { text, button } of this.lines) {
-			text.textContent = this.trouble ? `Your saves folder: ${this.trouble} ` : this.open ? 'Saved games are shared with your folder. ' :
-				this.folder ? 'Your saves folder needs your yes again. ' : `Share saved games with the normal game: choose its folder "My Games${/Mac/.test(navigator.platform) ? ' (OpenCiv4)' : ''}" in your Documents. `;
-			button.textContent = this.folder && !this.open ? 'Allow' : this.folder ? 'Another saves folder…' : 'Choose the saves folder…';
+			text.textContent = say(this.trouble ? `Your saves folder: ${this.trouble} ` : this.open ? 'Saved games are shared with your folder. ' :
+				this.folder ? 'Your saves folder needs your yes again. ' : `Share saved games with the normal game: choose its folder "My Games${/Mac/.test(navigator.platform) ? ' (OpenCiv4)' : ''}" in your Documents. `);
+			button.textContent = say(this.folder && !this.open ? 'Allow' : this.folder ? 'Another saves folder…' : 'Choose the saves folder…');
 		}
 	},
 };

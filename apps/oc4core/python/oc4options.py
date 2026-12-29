@@ -64,12 +64,32 @@ def _scales():
 _LANGUAGE_CONTROL = 'LanguagesDropdownBox' # (CvOptionsScreen.py's)
 _INI_FLAGS = ('noTechSplash', 'noEventMessages', 'openciv4AutoSaves', 'cheatMode')
 _INI_NUMBERS = (('autoSaveInterval', 4), ('autoSavesKept', 5), ('fieldOfView', 0), ('maxFrameRate', 0))
+# What saves the computer's work: each option off is the saving on, as a new profile has it.
+# drawHidden: the browser version draws every picture though its page is hidden (off: one a second).
+_SPEED_FLAGS = ('drawHidden',)
 # Map resolution (renderScale, the choice's index): the map drawn at this part of the window's
 # width and height, in per cent, and stretched over the window; the interface keeps the window's
 # own pixels. Fewer pixels for a slow graphics card, the window and full screen as they are.
 _RENDER_SCALES = (100, 50, 25)
 _RENDER_SCALE_NAMES = (u'Full', u'1/2', u'1/4')
 RENDER_SCALE_DROPDOWN = 'Oc4RenderScaleDropdown'
+
+
+# The parts of the art pack Blue Marble (ArtPacks.h, by the same names): what the player reads of each. Off
+# until turned on, and kept in profile.ini for every game.
+ART_PARTS = (
+	('artGround', u'Ground and sea', u'The land and the sea, made from NASA\'s pictures of the Earth.'),
+	('artRivers', u'Rivers and oases', u'The rivers and oases in the colours of Blue Marble\'s ground.'),
+	('artDetails', u'Trees, farms, resources and railroads', u'The trees, the farms\' crops, some resources, the aqueduct and the railroads.'),
+	('artClouds', u'Clouds', u'The clouds of the globe view.'),
+	('artBackgrounds', u'Menu, loading and Civilopedia backgrounds', u'The pictures behind the main menu, the loading '
+		u'screens and the Civilopedia. A screen that is open shows them when it is opened again.'),
+	('artLeaders', u'Leaders', u'The leaders in twice the detail, and their small pictures.'),
+	('artCursors', u'Mouse pointer', u'Blue Marble\'s own mouse pointer, in a game.'),
+	('artTheme', u'Fonts and colours', u'The interface in another font, with light text and olive windows. A mod with an '
+		u'interface theme of its own keeps that one.'),
+)
+_ART_KEYS = tuple(p[0] for p in ART_PARTS)
 
 
 def _fresh():
@@ -88,11 +108,13 @@ def _fresh():
 		'grid': False, 'map': False, 'yields': False, 'scores': True,
 		'language': 0,
 	}
-	for k in _INI_FLAGS:
+	for k in _INI_FLAGS + _SPEED_FLAGS:
 		fresh[k] = False
 	for k, v in _INI_NUMBERS:
 		fresh[k] = v
 	fresh['renderScale'] = 0
+	for k in _ART_KEYS:
+		fresh[k] = False
 	return fresh
 
 _profile = _fresh()
@@ -183,7 +205,7 @@ _DEFAULTS_ON = (0, 1, 2)
 # the minimap's toggles). profile.ini keeps the rest, the same whichever profile is loaded:
 # UserProfile=<name> and OpenCiv4's own options (the keys in _GLOBAL; the ini's settings too). A
 # profile.ini from before (every option in it) is the profile "openciv4"'s first file.
-_GLOBAL = ('UserProfile', 'wasdPan', 'leftDragPan', 'autoEndTurn', 'edgeScroll', 'cityOneClick', 'keepAttacker', 'quickEnemyMoves', 'macKeys', 'language') + _INI_FLAGS + tuple(k for k, v in _INI_NUMBERS) + ('renderScale',)
+_GLOBAL = ('UserProfile', 'wasdPan', 'leftDragPan', 'autoEndTurn', 'edgeScroll', 'cityOneClick', 'keepAttacker', 'quickEnemyMoves', 'macKeys', 'language') + _INI_FLAGS + _SPEED_FLAGS + tuple(k for k, v in _INI_NUMBERS) + _ART_KEYS + ('renderScale',)
 _DEFAULT_NAME = 'openciv4'
 _BAD = '\\/:*?"<>|'
 
@@ -285,7 +307,7 @@ def _read(path, which, others=False):
 					_profile[parts[0]] = int(value)
 				elif parts[0] in ('name', 'speakers', 'musicPath'):
 					_profile[parts[0]] = value
-				elif parts[0] in _INI_FLAGS:
+				elif parts[0] in _INI_FLAGS + _SPEED_FLAGS + _ART_KEYS:
 					_profile[parts[0]] = value == '1'
 				elif parts[0] == 'renderScale':
 					_profile['renderScale'] = max(0, min(len(_RENDER_SCALES) - 1, int(value)))
@@ -348,7 +370,7 @@ def _lines():
 	for kind in ('graphic', 'player'):
 		for i, on in sorted(_profile[kind].items()):
 			lines.append('%s.%d=%d' % (kind, i, 1 if on else 0))
-	for key in _INI_FLAGS:
+	for key in _INI_FLAGS + _SPEED_FLAGS + _ART_KEYS:
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	for key in ('language', 'renderScale') + tuple(k for k, v in _INI_NUMBERS):
 		lines.append('%s=%d' % (key, _profile[key]))
@@ -383,6 +405,62 @@ def _applyGraphics():
 		oc4host.set_mac_keys(_profile['macKeys']) # (on its own: a host without one of the above still gets it)
 	except Exception:
 		pass
+	_applyArt()
+
+
+# ---------------------------------------------------------------- Blue Marble
+
+ART_FORM = 'Oc4ArtForm'
+
+
+def _artThere():
+	"""The parts of the art pack that is installed; none without it."""
+	try:
+		there = [str(p) for p in oc4host.art_parts()]
+	except Exception:
+		return ()
+	return tuple(p for p in ART_PARTS if p[0] in there)
+
+
+def _applyArt():
+	try:
+		oc4host.set_art_parts([k for k in _ART_KEYS if _profile[k]])
+	except Exception:
+		pass
+
+
+def artOn():
+	return [k for k in _ART_KEYS if _profile[k]]
+
+
+def setArt(on):
+	"""These parts on, the others off (the main menu's Blue Marble page)."""
+	for k in _ART_KEYS:
+		_profile[k] = k in on
+	_save()
+	_applyArt()
+
+
+def handleArtClicked(args):
+	"""A part's check box: the map shows it at once."""
+	_profile[str(args[1])] = bool(args[0])
+	_save()
+	_applyArt()
+	return 1
+
+
+def _setArt(on):
+	for key, label, tip in _artThere():
+		_profile[key] = on
+		if _state['ctrl'] is not None:
+			_state['ctrl'].setValue('Oc4Art' + key, on)
+	_save()
+	_applyArt()
+	return 1
+
+
+def handleArtAll(args): return _setArt(True)
+def handleArtReset(args): return _setArt(False)
 
 
 def _applyToggles():
@@ -651,6 +729,7 @@ NO_TECH_SPLASH_CHECKBOX = 'Oc4NoTechSplashCheckBox'
 NO_EVENT_MESSAGES_CHECKBOX = 'Oc4NoEventMessagesCheckBox'
 OPENCIV4_AUTOSAVES_CHECKBOX = 'Oc4AutoSavesCheckBox'
 CHEAT_MODE_CHECKBOX = 'Oc4CheatModeCheckBox'
+DRAW_HIDDEN_CHECKBOX = 'Oc4DrawHiddenCheckBox'
 _xmlFieldOfView = [None] # (GlobalDefines.xml's, before the profile's replaced it)
 
 
@@ -659,6 +738,10 @@ def _applyIniOptions():
 		oc4host.set_ini_options(_profile['noTechSplash'], _profile['noEventMessages'], _profile['autoSaveInterval'],
 			_profile['autoSavesKept'], _profile['openciv4AutoSaves'], _profile['maxFrameRate'])
 		oc4host.set_cheat_mode(_profile['cheatMode'])
+	except Exception:
+		pass
+	try:
+		oc4host.set_speed_options(_profile['drawHidden'])
 	except Exception:
 		pass
 	try:
@@ -700,7 +783,7 @@ def _applyFieldOfView():
 _OC4_TAB_CHECKBOXES = ((WASD_PAN_CHECKBOX, 'wasdPan'), (LEFT_DRAG_PAN_CHECKBOX, 'leftDragPan'), (AUTO_END_TURN_CHECKBOX, 'autoEndTurn'), (EDGE_SCROLL_CHECKBOX, 'edgeScroll'),
 	(CITY_ONE_CLICK_CHECKBOX, 'cityOneClick'), (KEEP_ATTACKER_CHECKBOX, 'keepAttacker'), (QUICK_ENEMY_MOVES_CHECKBOX, 'quickEnemyMoves'),
 	(NO_TECH_SPLASH_CHECKBOX, 'noTechSplash'), (NO_EVENT_MESSAGES_CHECKBOX, 'noEventMessages'), (OPENCIV4_AUTOSAVES_CHECKBOX, 'openciv4AutoSaves'),
-	(CHEAT_MODE_CHECKBOX, 'cheatMode'))
+	(CHEAT_MODE_CHECKBOX, 'cheatMode'), (DRAW_HIDDEN_CHECKBOX, 'drawHidden'))
 
 
 def handleOc4Reset(args):
@@ -1256,8 +1339,30 @@ class CyGTabCtrl(object):
 			u'units move about twice as fast. The camera still goes to each unit and stays a moment after it arrives. '
 			u'The original has no such option: its Quick Moves speeds up only your own units.')
 		self._attachIniOptions(parent)
+		if _artThere():
+			self._attachArtTab()
 		if sys.platform == 'darwin':
 			self._attachMacKeysTab()
+
+	def _attachArtTab(self):
+		"""Blue Marble, only while it is installed: a switch for each of its parts."""
+		self.attachTabItem(ART_FORM, u'Blue Marble')
+		self.attachVBox(ART_FORM, 'Oc4ArtVBox')
+		self.attachScrollPanel('Oc4ArtVBox', 'Oc4ArtScroll')
+		self.setLayoutFlag('Oc4ArtScroll', 'LAYOUT_SIZE_HEXPANDING')
+		self.setLayoutFlag('Oc4ArtScroll', 'LAYOUT_SIZE_VEXPANDING')
+		self._attachLowerButtons('Oc4ArtVBox', 'Oc4Art', 'handleArtReset')
+		parent = 'Oc4ArtPanel'
+		self.attachPanel('Oc4ArtScroll', parent)
+		self.setStyle(parent, 'Panel_Tan15_Style')
+		self.setLayoutFlag(parent, 'LAYOUT_SIZE_HEXPANDING')
+		self.setLayoutFlag(parent, 'LAYOUT_SIZE_VEXPANDING')
+		self.attachLabel(parent, 'Oc4ArtAbout', u'Blue Marble 4.50, by ColdFever (Kai Fiebach). Each part shows at once, in every game.')
+		self.attachHSeparator(parent, 'Oc4ArtSeparator')
+		for key, label, tip in _artThere():
+			self.attachCheckBox(parent, 'Oc4Art' + key, label, 'oc4options', 'handleArtClicked', key, _profile[key])
+			self.setToolTip('Oc4Art' + key, tip)
+		self.attachButton(parent, 'Oc4ArtAll', u'Turn All On', 'oc4options', 'handleArtAll', 'Oc4ArtAll')
 
 	def _attachMacKeysTab(self):
 		"""The option Mac keys and the keys macOS takes or a Mac has not (MAC_KEYS)."""
@@ -1336,6 +1441,10 @@ class CyGTabCtrl(object):
 		self.setToolTip(RENDER_SCALE_DROPDOWN, u'The map is drawn with fewer pixels and stretched over the window, which helps a slow '
 			u'graphics card, most of all on a large screen. 1/2 is half the width and half the height. The interface and its '
 			u'text stay sharp, and the window or full screen keeps its size. Full: every pixel, as before.')
+		self.attachCheckBox(parent, DRAW_HIDDEN_CHECKBOX, u'Draw every frame while the game is hidden', 'oc4options', 'handleIniFlagClicked',
+			'drawHidden', _profile['drawHidden'])
+		self.setToolTip(DRAW_HIDDEN_CHECKBOX, u'In the browser: while the game\'s tab is behind another or its window is minimised, it '
+			u'draws one frame a second and plays on, which keeps the computer cool and quiet. Ticked, it draws them all, as before.')
 		self.attachCheckBox(parent, CHEAT_MODE_CHECKBOX, u'Cheat mode (the ini\'s CheatCode = chipotle)', 'oc4options', 'handleIniFlagClicked',
 			'cheatMode', _profile['cheatMode'])
 		self.setToolTip(CHEAT_MODE_CHECKBOX, u'For trying things out and for mod makers, in single player only. Ctrl+Z: debug mode, the whole map '
@@ -2202,6 +2311,8 @@ oc4screens.beforeDisplay.append(relayout)
 if isinstance(getattr(oc4screens, 'editTyped', None), list): # (a test's stand-in may not have it)
 	oc4screens.editTyped.append(_editTyped)
 _load()
+if os.environ.get('OC4_LANGUAGE', '').isdigit():
+	_profile['language'] = int(os.environ['OC4_LANGUAGE']) # (chosen on the browser version's page, or kept there from here: start.js)
 try:
 	oc4host.set_language(_profile['language']) # (before the game core reads its texts)
 except Exception:

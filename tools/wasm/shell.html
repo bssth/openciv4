@@ -7,46 +7,125 @@
 <style>
 	html, body { margin: 0; height: 100%; background: #000; color: #ccc; font: 14px sans-serif; overflow: hidden; }
 	#canvas { display: block; width: 100%; height: 100%; }
-	#start { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; pointer-events: none; }
-	#import { width: min(34em, 90%); line-height: 1.5; pointer-events: auto; }
-	#import label, #import button { display: inline-block; padding: 6px 14px; border: 1px solid #888; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
-	#status { width: min(24em, 90%); text-align: center; }
-	#track { height: 6px; margin-top: 12px; border-radius: 3px; background: #333; overflow: hidden; }
-	#bar { height: 100%; background: #c9a545; transform-origin: left; }
-	/* Only a transform keeps moving while the main thread is busy. */
-	#bar.busy { width: 30%; animation: busy 1.4s ease-in-out infinite alternate; }
-	@keyframes busy { to { transform: translateX(233%); } }
+	#status { display: none; }
 </style>
 </head>
 <body>
-<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
-<div id="start"><div id="status"><span>Loading…</span><div id="track"><div id="bar" class="busy"></div></div></div></div>
+<canvas id="canvas" tabindex="-1"></canvas>
+<div id="status">Loading…</div>
 <script>
-// The program's arguments: ?arg=--civ4&arg=/civ4 ... (each one its own arg).
-const start = document.getElementById('start'), status = document.getElementById('status'), bar = document.getElementById('bar');
-if (!crossOriginIsolated) {
-	stop(); // (the program cannot run without the headers: isolation.js adds them once the page is loaded again)
-	const worker = navigator.serviceWorker;
-	if (!worker || worker.controller)
-		start.textContent = 'This browser does not let the page use threads.';
-	else
-		worker.register('isolation.js').then(() => worker.ready).then(() => location.reload(), e => { start.textContent = e.message; });
+// The game's frame in the page (start.html, which says what is to be played); opened by itself, it goes there.
+const here = parent.oc4Page?.frame?.contentWindow === window;
+if (!here) {
+	stop();
+	location.replace(location.pathname.replace(/(v\/[^/]+\/)?(mod\/)?[^/]*$/, '') + location.search + location.hash);
 }
+{
+	const canvas = document.getElementById('canvas'), page = parent.document;
+	canvas.addEventListener('contextmenu', e => e.preventDefault());
+	// Full screen is the page's around this frame, which stays when another program comes.
+	canvas.requestFullscreen = async options => {
+		if (!page.fullscreenElement)
+			return page.documentElement.requestFullscreen(options);
+		setTimeout(() => canvas.dispatchEvent(new Event('fullscreenchange', { bubbles: true })));
+	};
+	// (left by the game's own Full screen: the player's choice, which the installed app keeps for its next start, start.js)
+	document.exitFullscreen = async () => { if (page.fullscreenElement) { parent.oc4LeftByGame = parent.performance.now(); return page.exitFullscreen(); } };
+	Object.defineProperty(document, 'fullscreenElement', { get: () => page.fullscreenElement && canvas });
+	// The mouse that leaves the game's window across an edge (out of the browser's window, or into its frame) goes on scrolling the map that way
+	// (MapWindow.cpp reads Module.oc4EdgeOut: (x + 1) * 3 + (y + 1), x -1 left, 1 right, y 1 up, -1 down; 4 still), until it comes back, or a button
+	// or a key is pressed, or the window is left. A fast mouse is last seen some way in: near an edge (48 pixels) and going that way is enough.
+	// Not over something of the page's (the notice), and not while a button is held.
+	const NEAR = 48;
+	let way = [0, 0];
+	const still = () => { if (typeof Module !== 'undefined') Module.oc4EdgeOut = 4; };
+	canvas.addEventListener('pointermove', e => {
+		if (e.pointerType === 'mouse' && (e.movementX || e.movementY))
+			way = [Math.sign(e.movementX), Math.sign(e.movementY)];
+	});
+	canvas.addEventListener('pointerleave', e => {
+		if (e.pointerType !== 'mouse' || e.buttons || typeof Module === 'undefined')
+			return still();
+		const w = canvas.clientWidth, h = canvas.clientHeight, x = e.clientX, y = e.clientY;
+		const side = (at, size, going) => at <= 0 || at < NEAR && going < 0 ? -1 : at >= size - 1 || at > size - NEAR && going > 0 ? 1 : 0;
+		const sx = side(x, w, way[0]), sy = side(y, h, way[1]);
+		const over = x > 0 && y > 0 && x < w - 1 && y < h - 1 && page.elementFromPoint(x, y);
+		Module.oc4EdgeOut = over && over !== parent.oc4Page?.frame ? 4 : (sx + 1) * 3 + (1 - sy);
+	});
+	canvas.addEventListener('pointerenter', still);
+	// (the page around outlives this program: what listens there goes with it, or the page would keep every game played, with all its memory)
+	const left = new AbortController(), { signal } = left;
+	addEventListener('pagehide', () => left.abort());
+	for (const where of [window, parent]) {
+		for (const name of ['pointerdown', 'keydown', 'wheel'])
+			where.addEventListener(name, still, { capture: true, signal });
+		where.addEventListener('blur', still, { signal });
+	}
+	page.addEventListener('visibilitychange', still, { signal });
+}
+const status = document.getElementById('status');
+// A page in the background has its timers slowed down, after five minutes to one a minute, and a player whose page is behind another
+// may host the others. A worker's timers keep their time: those of a hidden page run there.
+{
+	const plain = setTimeout, stopPlain = clearTimeout, there = new Map();
+	const clock = new Worker(URL.createObjectURL(new Blob(['onmessage = e => setTimeout(() => postMessage(e.data[0]), e.data[1])'])));
+	let next = 1e9;
+	clock.onmessage = e => { const work = there.get(e.data); there.delete(e.data); work?.(); };
+	window.setTimeout = (work, wait = 0, ...more) => {
+		if (!document.hidden || typeof work !== 'function')
+			return plain(work, wait, ...more);
+		there.set(++next, () => work(...more));
+		clock.postMessage([next, wait]);
+		return next;
+	};
+	window.clearTimeout = id => { if (!there.delete(id)) stopPlain(id); };
+}
+// A player's key goes with a server's game: the lobby keeps it, and neither the address nor the page's list of arguments has it.
+function argumentsHere() {
+	const args = here ? [...parent.oc4Page.arguments] : [], i = args.findIndex(a => a === '--relay' || a === '--referee') + 1;
+	if (i) {
+		// (the player's choice of direct links to the host's page, said to the lobby with the link: servers.js; a browser without WebRTC has none)
+		const direct = typeof RTCPeerConnection !== 'undefined' && localStorage.getItem('oc4-direct') !== '0', link = new URL(args[i]);
+		link.searchParams.set('direct', direct ? 1 : 0);
+		args[i] = link.href;
+		const key = localStorage.getItem('oc4-key ' + new URL(args[i]).origin.replace(/^ws/, 'http'));
+		if (key)
+			args[i] += ' ' + key;
+	}
+	return args;
+}
+// A file that does not come (the connection is gone, the page is being put up anew) ends the start, and is said; so is an error that ended the
+// program itself: it comes here from main(). (The sound's own refusals, DOMExceptions, end nothing.)
+addEventListener('unhandledrejection', ({ reason }) => {
+	const why = String(reason?.message ?? reason);
+	if (!here || !parent.oc4Page.starting())
+		return;
+	if (/^\d{3}: |fetch|network|load failed/i.test(why))
+		Module.oc4Ended(`Not everything could be loaded (${why}). Is the connection there? Try again.`);
+	else if (!(reason instanceof DOMException))
+		Module.oc4Ended(`The game could not start: ${why.replace(/\.$/, '')}. If it happens again, try the newest Edge or Chrome.`);
+});
 var Module = {
 	canvas: document.getElementById('canvas'),
-	arguments: new URLSearchParams(location.search).getAll('arg'),
+	arguments: argumentsHere(),
+	// (Python's files are the same for both programs, and mostly from one version to the next: the page knows where they are)
+	locateFile: (path, folder) => path === 'openciv4.data' && here ? new URL(parent.oc4Page.program.data, parent.location.href).href : folder + path,
 	print: text => console.log(text),
 	printErr: text => {
 		console.error(text);
-		if (/^oc4core: /.test(text)) // (what stopped the program: without this the page only stays black)
-			start.textContent = text;
+		if (/^oc4core: (?!x64 host)/.test(text)) // (what stopped the program)
+			Module.oc4Ended(`The game stopped: ${text.slice(9)}.`);
 	},
-	// Without `part` (0 to 1) the bar only shows that work goes on.
-	setStatus: (text, part) => {
+	// How far the program has come, for the page around it (start.js).
+	oc4Step: (name, bytes) => parent.oc4Page.step(name, bytes),
+	oc4Shown: () => parent.oc4Page.shown(window),
+	// A referee's program: how the game stands (apps/oc4core/Server.cpp), and whether it shows the game itself (--play).
+	oc4Refereeing: status => parent.oc4Page.refereeing(JSON.parse(status), window, !Module.oc4Blind),
+	onAbort: why => Module.oc4Ended(`The game stopped: ${why}`),
+	// Never seen: the page's panel (start.html's #swap) tells how far it is, and its glass would let a second line through. `hidden` says it runs.
+	setStatus: text => {
 		status.hidden = !text;
-		status.firstChild.textContent = text;
-		bar.className = part === undefined ? 'busy' : '';
-		bar.style.transform = part === undefined ? '' : `scaleX(${part})`;
+		status.textContent = text;
 	},
 	preRun: [() => {
 		// SDL's WebGPU driver takes the device made here: asking for one is asynchronous, main() is not.
@@ -64,9 +143,24 @@ var Module = {
 				requiredLimits: Object.fromEntries(['maxTextureArrayLayers', 'maxTextureDimension2D', 'maxBufferSize'].map(l => [l, adapter.limits[l]])),
 			});
 			device.addEventListener('uncapturederror', e => console.error('WebGPU:', e.error.message));
+			device.lost.then(({ reason, message }) => {
+				if (reason === 'destroyed')
+					return;
+				console.error('WebGPU lost:', message);
+				Module.oc4Ended(`The browser lost the graphics card. Press Play, then Load Game: the last autosave is there.`);
+			});
 			Module.preinitializedWebGPUDevice = device;
 			removeRunDependency('webgpu');
-		})().catch(e => { start.textContent = e.message; console.error(e); });
+		})().catch(e => {
+			console.error(e);
+			const i = Module.arguments.indexOf('--play');
+			if (Module.arguments.includes('--referee') && i >= 0) { // (it cannot be watched here, but hosted)
+				Module.arguments.splice(i, 1);
+				Module.oc4Blind = true;
+				return removeRunDependency('webgpu');
+			}
+			Module.oc4Ended(`The game cannot be shown: ${e.message}.`);
+		});
 	}],
 };
 </script>

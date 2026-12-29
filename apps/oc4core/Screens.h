@@ -82,15 +82,19 @@ namespace oc4::host
 	{
 		enum class Kind
 		{
-			NewGame, Load, Join, Mod, Install, InstallZip, Exit
+			NewGame, Load, Join, Mod, Relay, Exit
 		};
 		Kind kind = Kind::Exit;
 		NewGameSettings game;
 		std::filesystem::path save;
 		int host = 0;     // a multiplayer game hosted for this many humans (port 2056), 0 none
-		std::string join; // ... or the one at this address joined
+		std::string join; // ... or the one at this address joined (Relay: a server's game, "ws://... key")
+		bool tailscale = false; // ... hosted for friends on Tailscale
+		int turnTimer = -1; // ... the turns' time limit (of CIV4TurnTimerInfo.xml; -1 none)
+		int awayMinutes = 5, awayVotes = 50; // ... how long it awaits a player who drops out, the votes that end it (percent)
 		std::string mod;  // ... or this mod played instead ("Mods\Name\" as saves have it; empty: none)
-		std::string install; // ... or the mods.ini section to install (Kind::Install)
+		std::string menuPage; // ... its menu opened on this page (empty: the first)
+		std::vector<std::string> addOns; // ... the new game with these add-ons of BUG, "<name>=<level>" (the browser version: tools/wasm/start.js)
 	};
 
 	class Screens
@@ -117,8 +121,31 @@ namespace oc4::host
 		std::string menuSoundtrack();
 		bool startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
 			const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::string>& mods,
-			const std::string& message = {}, const std::string& page = {}, const std::vector<std::string>& installable = {});
+			const std::string& message = {}, const std::string& page = {});
 		std::optional<MenuChoice> takeMenuChoice();
+		// A multiplayer game's dialog over the game (python/oc4net.py): "gone" (the host's: these
+		// seats' players are gone; its choices "continue" and "quit"), "await" (another player's:
+		// the same, without a choice), "hostlost" ("alone", "quit"), "hostquit" ("menu"),
+		// "rehost". The choice clicked, "" none yet.
+		void showNetDialog(const std::string& kind, const std::vector<int>& seats = {});
+		void closeNetDialog();
+		std::string takeNetChoice();
+		// openciv4's own words for a line in the game about the server (oc4net.py's words), in the game's language, as UTF-8.
+		std::string netWords(const std::string& which);
+		// A multiplayer game's players, in the interface's corner (oc4net.py's players), four times a second: of each the
+		// seat, the milliseconds to them and back (-1 not known), whether they host, whether their computer is waited
+		// for, whether their turn goes on; who has paused the game (-1 nobody); the seconds left of the turn (-1 no limit).
+		struct NetPlayers
+		{
+			std::vector<std::array<int, 5>> rows;
+			int paused = -1, seconds = -1;
+		};
+		void setNetPlayers(NetPlayers players) { m_netPlayers = std::move(players); }
+		// The menu's waiting page (startMenu with the page "wait"), a multiplayer game's room: the
+		// host's ("host": the address to give, how many of the players are here) or a joining
+		// player's ("join"). Its Cancel is the menu's Exit choice.
+		void setWaiting(const std::string& role, const std::string& headline, const std::vector<std::string>& lines, const std::string& address,
+			int here, int players);
 		void closeMenu();
 		// Every frame: the screens' update, their redraw when something is dirty, and what
 		// they draw for the window when it changed.
@@ -206,10 +233,14 @@ namespace oc4::host
 		bool m_menu = false; // the main menu, not the game's screens
 		bool m_menuCovered = false; // (one of the game's screens is up over it)
 		int m_mainId = -1, m_failures = 0;
+		std::optional<NetPlayers> m_netPlayers;
 		int m_techChooserId = -1;
 		std::string m_research; // the active player's research when the tech advisor was last told (empty: not up)
 		long long m_version = -1;
 		std::pair<int, int> m_laidOut{ -1, -1 }, m_seenSize{ -1, -1 }; // the size the screens were made for; the window's
+		std::filesystem::path m_themeFile; // the art pack's fonts and colours the screens were made with
+		bool themeChanged(); // since the last time asked; what was measured is then forgotten
+		std::string m_updateShown; // the newer release the menu was last drawn with (Updates.h)
 		std::chrono::steady_clock::time_point m_sizeChanged;
 		std::vector<Item> m_items;
 		int m_hovered = -1;

@@ -1,9 +1,15 @@
 #include "render/MapView.h" // (first: the game core's headers bring Windows' min and max)
 #include "Screens.h"
+#include "Starter.h"
+#include "TailLink.h"
+#include "Updates.h"
 
+#include "Asked.h"
+#include "Door.h"
 #include "GameFont.h"
 #include "Interface.h"
 #include "MapCapture.h"
+#include "Net.h"
 #include "Utility.h"
 #include "Sounds.h"
 
@@ -49,6 +55,31 @@
 #include <cstdlib>
 #include <filesystem>
 #include <utility>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/em_js.h>
+EM_JS_DEPS(oc4_servers_words, "free,$UTF8ToString,$stringToNewUTF8");
+// (words to the servers' part of the page, empty: none; what there is now, if it has changed since it was last asked: to be freed)
+EM_JS(char*, oc4_servers, (const char* words), {
+	const now = Module['oc4Servers']?.(UTF8ToString(words)) ?? '';
+	return now && stringToNewUTF8(now);
+});
+// (the page's notice of a new version: opened again, and where the player is; tools/wasm/notice.js)
+EM_JS(void, oc4_menu_page, (int main), { parent.oc4Page?.notice?.standing('menu', !main); });
+EM_JS(void, oc4_renew, (), { Module['oc4Renew']?.(); });
+EM_JS(int, oc4_files, (int open), { return Module['oc4Files']?.(!!open) ?? 0; });
+// (the same as the servers' for the art pack: tools/wasm/mods.js)
+EM_JS(char*, oc4_art, (const char* word), {
+	const now = Module['oc4Art']?.(UTF8ToString(word)) ?? '';
+	return now && stringToNewUTF8(now);
+});
+EM_JS(void, oc4_game_folder, (const char* page), { Module['oc4GameFolder']?.(UTF8ToString(page)); });
+EM_JS(char*, oc4_add_ons, (const char* words), {
+	const now = Module['oc4AddOns']?.(UTF8ToString(words)) ?? '';
+	return now && stringToNewUTF8(now);
+});
+#endif
 
 namespace
 {
@@ -205,6 +236,7 @@ namespace oc4::host
 		uint64_t debugUnitKey(const CvUnit& unit) { return uint64_t(uint32_t(unit.getOwner())) << 32 | uint32_t(unit.getID()); } // (MapView's)
 		constexpr int kTurnLogScreen = 31001; // python/oc4turnlog.py's
 		constexpr int kOptionsScreen = 31002; // python/oc4options.py's
+		constexpr int kNetScreen = 31003;     // python/oc4net.py's
 
 		std::string narrow(py::handle o)
 		{
@@ -341,7 +373,7 @@ namespace oc4::host
 		host.def("widget_help", [](int type, int data1, int data2) {
 			CvWStringBuffer text;
 			CvWidgetDataStruct w{ data1, data2, false, static_cast<WidgetTypes>(type) };
-			CvDLLWidgetData::getInstance().parseHelp(text, w);
+			Asked::help(text, w);
 			return std::wstring(text.getCString());
 		});
 		// A feature variety's button (CIV4ArtDefines_Feature's VarietyButton: the forest's leafy,
@@ -401,8 +433,59 @@ namespace oc4::host
 				}
 			return out;
 		});
+		host.def("net_host", [] { return Net::get().active() && Net::get().isHost(); }); // (oc4net)
+		// (a multiplayer game's links, for the player's statistics: asked only while that page is open. No address is in it.)
+		host.def("net_stats", [] {
+			py::dict out;
+			Net& net = Net::get();
+			out["active"] = net.active();
+			out["host"] = net.hostSeat();
+			out["hosting"] = net.active() && net.isHost();
+			out["away"] = net.away();
+			out["apart"] = net.apartNow();
+			const Net::OrderTime order = net.orderTime();
+			out["order"] = order.last;
+			out["orderUsual"] = order.usual;
+			py::list pings;
+			for (const Net::Ping& p : net.active() ? net.pings() : std::vector<Net::Ping>())
+				pings.append(py::make_tuple(p.seat, p.ms));
+			out["pings"] = pings;
+			Door* const door = Door::get();
+			out["server"] = door != nullptr && door->relayed();
+			if (door && door->relayed())
+			{
+				const Door::Links links = door->links();
+				const Door::Lobby lobby = door->lobby();
+				out["choice"] = links.choice;
+				out["able"] = links.able;
+				out["direct"] = links.direct;
+				out["trying"] = links.trying;
+				out["failed"] = links.failed;
+				out["sentServer"] = links.sentServer;
+				out["gotServer"] = links.gotServer;
+				out["sentDirect"] = links.sentDirect;
+				out["gotDirect"] = links.gotDirect;
+				out["made"] = links.made;
+				out["told"] = links.told;
+				out["serverAway"] = lobby.away;
+			}
+			return out;
+		});
+		// (the player's choice of direct links, changed in the game; the browser remembers it: tools/wasm/servers.js)
+		host.def("net_direct", [](bool on) {
+			if (Door* const door = Door::get(); door && door->relayed())
+				door->choose(on);
+#ifdef __EMSCRIPTEN__
+			MAIN_THREAD_ASYNC_EM_ASM({ try { localStorage.setItem('oc4-direct', $0 ? '1' : '0'); } catch {} }, int(on));
+#endif
+		});
 		host.def("turnlog_chat", [&ui](int target, py::object text) {
-			ui.chat(GC.getGame().getActivePlayer(), ChatTargetTypes(target), CvWString(toWide(text).c_str()));
+			if (Told::looking())
+				return;
+			if (Net& net = Net::get(); net.active()) // (by way of the host, to all: shown when it comes back)
+				net.say({ int(GC.getGame().getActivePlayer()), target, text.attr("encode")("utf-8").cast<std::string>() });
+			else
+				ui.chat(GC.getGame().getActivePlayer(), ChatTargetTypes(target), CvWString(toWide(text).c_str()));
 		});
 		host.def("turnlog_look", [&ui](int x, int y) {
 			const auto [vx, vy] = windowPlot({ x, y });
@@ -420,18 +503,73 @@ namespace oc4::host
 		host.def("clock_pattern", [] { return clockPattern(); });
 		// The player's profile (oc4options): where it is kept, how loud the sounds play.
 		host.def("profile_path", [] {
-			PWSTR documents = nullptr;
 			std::string path;
-			if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+			if (const std::filesystem::path documents = documentsFolder(); !documents.empty())
 			{
-				const std::filesystem::path folder = std::filesystem::path(documents) / L"My Games" / L"openciv4";
+				const std::filesystem::path folder = documents / L"My Games" / L"openciv4";
 				std::error_code ec;
 				std::filesystem::create_directories(folder, ec);
 				path = utf8Path(folder / L"profile.ini"); // (pybind11 takes the text as UTF-8)
 			}
-			CoTaskMemFree(documents);
 			return path;
 		});
+#ifdef __EMSCRIPTEN__
+		// (the servers and their games, which the page speaks to: tools/wasm/servers.js, python/oc4lobby.py)
+		host.def("servers", [](const std::string& words) {
+			char* now = oc4_servers(words.c_str());
+			const py::bytes said(now ? now : "");
+			std::free(now);
+			return said;
+		});
+		// (Blue Marble, which the page fetches when it is first wanted: tools/wasm/mods.js, python/oc4menu.py)
+		host.def("art_pack", [](const std::string& word) {
+			char* now = oc4_art(word.c_str());
+			const py::bytes said(now ? now : "");
+			std::free(now);
+			return said;
+		});
+		// (BUG's add-ons for the next new game: tools/wasm/mods.js, python/oc4menu.py)
+		host.def("add_ons", [](const std::string& words) {
+			char* now = oc4_add_ons(words.c_str());
+			const py::bytes said(now ? now : "");
+			std::free(now);
+			return said;
+		});
+		// (the player's game folder once more, for what the browser has not got of it: tools/wasm/start.js, python/oc4menu.py)
+		host.def("game_folder", [](const std::string& page) { oc4_game_folder(page.c_str()); });
+		// (the saves as files, out of the browser and into it: tools/wasm/saves.js; how many came in)
+		host.def("save_files", [](bool open) { return oc4_files(open); });
+		// (a new version of the page: its notice, over the menu's first page only)
+		host.def("load_page_again", [] { oc4_renew(); });
+		host.def("menu_page", [](bool main) { oc4_menu_page(main); });
+#endif
+		// (a text on the clipboard, for the player to paste elsewhere: a multiplayer game's address)
+		host.def("copy_text", [](const std::string& text) { render::MapWindow::copyText(text); });
+		// (locked in: a mod may write in this folder, if the player says so)
+		host.def("ask_folder", [](const std::string& folder) {
+			if (Starter* starter = Starter::get())
+				starter->askFolder(folder);
+		});
+		// (what only the starter can do for the menu, such as installing a mod: asked without waiting, for
+		// the player may have to answer or a download to end; the answer is None until it is there)
+		host.def("has_starter", [] { return Starter::get() != nullptr; });
+		host.def("ask_starter", [](const std::vector<std::string>& parts) {
+			if (Starter* starter = Starter::get())
+				starter->askMeanwhile(parts);
+		});
+		host.def("starter_answer", []() -> py::object {
+			Starter* starter = Starter::get();
+			const std::optional<std::string> answer = starter ? starter->answered() : std::nullopt;
+			return answer ? py::object(py::bytes(*answer)) : py::object(py::none());
+		});
+		// (Tailscale's sign-in page, in the player's browser)
+		host.def("open_page", [](const std::string& address) {
+			if (Starter::get()) // (locked in: the starter opens the page the helper named, and no other)
+				TailLink::signIn();
+			else
+				render::MapWindow::openPage(address);
+		});
+		host.def("has_tailscale", [] { return TailLink::present(); });
 		// (the graphic options it has: the game core and the window ask the utility)
 		host.def("set_graphic_option", [&utility](int option, bool on) { utility.setGraphicOption(option, on); });
 		host.def("reset_graphic_options", [&utility] { utility.resetGraphicOptions(); });
@@ -472,6 +610,23 @@ namespace oc4::host
 		host.def("edge_scroll", [&utility] { return utility.edgeScroll(); });
 		host.def("set_quick_enemy_moves", [&utility](bool on) { utility.setQuickEnemyMoves(on); });
 		host.def("quick_enemy_moves", [&utility] { return utility.quickEnemyMoves(); });
+		// The art pack (Blue Marble): the parts it has files of (none: there is no pack), and those on.
+		host.def("art_parts", [&utility] {
+			py::list there;
+			const auto& parts = utility.assets().artPackParts();
+			for (size_t i = 0; i < parts.size(); ++i)
+				if (utility.assets().artPartsThere() >> i & 1)
+					there.append(parts[i].id);
+			return there;
+		});
+		host.def("set_art_parts", [&utility](const std::vector<std::string>& on) {
+			uint32_t bits = 0;
+			const auto& parts = utility.assets().artPackParts();
+			for (size_t i = 0; i < parts.size(); ++i)
+				if (std::ranges::find(on, parts[i].id) != on.end())
+					bits |= 1u << i;
+			utility.setArtParts(bits);
+		});
 		host.def("set_mac_keys", [&utility](bool on) { utility.setMacKeys(on); });
 		host.def("mac_keys", [&utility] { return utility.macKeys(); });
 		// The profile's player options (the game core sends them to the active player): 0 the XML's
@@ -714,6 +869,8 @@ namespace oc4::host
 			utility.engine().autoSave.set({ std::max(0, autoSaveInterval), std::max(1, autoSavesKept), openciv4AutoSaves });
 			utility.engine().maxFrameRate = std::max(0, maxFrameRate);
 		});
+		// What saves work (the options' OpenCiv4 tab, oc4options' _SPEED_FLAGS): each as before when its box is ticked.
+		host.def("set_speed_options", [&utility](bool drawHidden) { utility.engine().drawHidden = drawHidden; });
 		host.def("set_render_scale", [&utility](int percent) { utility.engine().renderScale = std::clamp(percent, 25, 100); });
 		// The option Cheat mode (the ini's CheatCode = chipotle): the cheat level, when it is switched
 		// (Game Details' own Allow Debug Tools may have set it otherwise since).
@@ -815,6 +972,17 @@ namespace oc4::host
 			const Watch& w = utility.watch();
 			return py::make_tuple(w.on(), w.paused(), w.turnsLeft(), utility.wholeMap(), int(utility.seat()), int(GC.getGame().getActivePlayer()), w.fast());
 		});
+		// A referee who watches (Utility::beginRefereeing): None, or whether the game is paused and each seat's state; the window asked for; to host no more.
+		host.def("referee_state", [&utility]() -> py::object {
+			if (!utility.refereeing())
+				return py::none();
+			py::list seats;
+			for (const auto& [seat, state] : utility.hosted.seats)
+				seats.append(py::make_tuple(seat, state));
+			return py::make_tuple(utility.hosted.paused, seats);
+		});
+		host.def("referee_menu", [&ui] { return ui.refereeMenu.exchange(false); });
+		host.def("referee_stop", [&ui] { ui.refereeStops = true; });
 		host.def("watch_moving", [&utility] { return utility.GetAutorun(); }); // (the AI's moves run right now)
 		host.def("watch_problem", [&utility]() -> py::object {
 			const char* why = "";
@@ -836,7 +1004,7 @@ namespace oc4::host
 			const auto at = utility.assets().locate(file);
 			return media::available() && at && !at->file.empty();
 		});
-		host.def("cheat_level", [&utility] { return utility.getChtLvl(); });
+		host.def("cheat_level", [&utility] { return utility.refereeing() ? 0 : utility.getChtLvl(); });
 		// the scripts' messages (CyInterface.addMessage; addImmediateMessage: the active player's,
 		// only shown)
 		host.def("ui_add_combat_message", [&ui](int player, py::object text) {
@@ -863,6 +1031,17 @@ namespace oc4::host
 		Diplomacy& diplo = utility.diplomacy();
 		TextManager& texts = utility.text();
 		host.def("diplo_version", [&diplo] { return diplo.version(); });
+		// (a hidden game, oc4referee.py: what could be traded with a leader as {(theirs, type, data): (how many, why not)}, the most
+		// gold of each at once and per turn, whether trade connects the two)
+		host.def("referee_table", [](int who) {
+			const Diplomacy::Table& table = Diplomacy::tableOf(who);
+			py::dict facts;
+			for (const auto& [key, fact] : table.facts)
+				facts[py::make_tuple(std::get<0>(key), std::get<1>(key), std::get<2>(key))] = py::make_tuple(fact.number, fact.denial);
+			return py::make_tuple(facts, py::make_tuple(py::make_tuple(table.most[0][0], table.most[0][1]), py::make_tuple(table.most[1][0], table.most[1][1])), table.connected);
+		});
+		// (... and what a screen shows of all the players there are, worked out there: oc4referee.py's answer)
+		host.def("referee_screen", &Asked::screen);
 		host.def("diplo_who", [&diplo] { return int(diplo.who()); });
 		host.def("diplo_player", [&diplo] { return int(diplo.player()); });
 		host.def("diplo_data", [&diplo] { return diplo.data(); });
@@ -1215,22 +1394,20 @@ if _walls:
 
 	bool Screens::startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
 		const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::string>& mods,
-		const std::string& message, const std::string& page, const std::vector<std::string>& installable)
+		const std::string& message, const std::string& page)
 	{
 		try
 		{
 			py::module_::import("oc4screens").attr("setResolution")(width, height);
 			py::module_ menu = py::module_::import("oc4menu");
-			py::list maps, folders, others, installs;
+			py::list maps, folders, others;
 			for (const std::string& m : mapScripts)
 				maps.append(py::bytes(m));
 			for (const auto& [folder, label] : saveFolders)
 				folders.append(py::make_tuple(py::bytes(utf8Path(folder)), py::bytes(label)));
 			for (const std::string& m : mods)
 				others.append(py::bytes(m));
-			for (const std::string& m : installable)
-				installs.append(py::bytes(m));
-			menu.attr("show")(py::bytes(title), maps, folders, py::bytes(message), py::bytes(page), others, installs);
+			menu.attr("show")(py::bytes(title), maps, folders, py::bytes(message), py::bytes(page), others);
 			m_mainId = menu.attr("MENU").cast<int>();
 			m_active = m_menu = true;
 			m_laidOut = m_seenSize = { width, height };
@@ -1241,6 +1418,78 @@ if _walls:
 			m_active = m_menu = false;
 		}
 		return m_active;
+	}
+
+	void Screens::setWaiting(const std::string& role, const std::string& headline, const std::vector<std::string>& lines, const std::string& address,
+		int here, int players)
+	{
+		if (!m_menu)
+			return;
+		try
+		{
+			py::list more;
+			for (const std::string& line : lines)
+				more.append(py::bytes(line));
+			py::module_::import("oc4menu").attr("setWaiting")(py::bytes(role), py::bytes(headline), more, py::bytes(address), here, players);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	void Screens::showNetDialog(const std::string& kind, const std::vector<int>& seats)
+	{
+		try
+		{
+			py::list who;
+			for (const int seat : seats)
+				who.append(seat);
+			py::module_::import("oc4net").attr("show")(kind, who);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	void Screens::closeNetDialog()
+	{
+		try
+		{
+			py::module_::import("oc4net").attr("closeForGame")();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	std::string Screens::takeNetChoice()
+	{
+		try
+		{
+			const py::object c = py::module_::import("oc4net").attr("takeChoice")();
+			return c.is_none() ? std::string() : c.cast<std::string>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return {};
+		}
+	}
+
+	std::string Screens::netWords(const std::string& which)
+	{
+		try
+		{
+			return py::module_::import("oc4net").attr("words")(which).cast<std::string>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return {};
+		}
 	}
 
 	std::optional<MenuChoice> Screens::takeMenuChoice()
@@ -1255,6 +1504,11 @@ if _walls:
 			const py::tuple t = c.cast<py::tuple>();
 			const std::string kind = t[0].cast<std::string>();
 			MenuChoice choice;
+			choice.tailscale = py::module_::import("oc4menu").attr("overTailscale")().cast<bool>();
+			const py::tuple patience = py::module_::import("oc4menu").attr("patience")().cast<py::tuple>();
+			choice.awayMinutes = patience[0].cast<int>();
+			choice.awayVotes = patience[1].cast<int>();
+			choice.turnTimer = patience[2].cast<int>();
 			if (kind == "load")
 			{
 				choice.kind = MenuChoice::Kind::Load;
@@ -1267,17 +1521,17 @@ if _walls:
 			{
 				choice.kind = MenuChoice::Kind::Mod;
 				choice.mod = t[1].cast<std::string>();
-			}
-			else if (kind == "installzip")
-				choice.kind = MenuChoice::Kind::InstallZip;
-			else if (kind == "install")
-			{
-				choice.kind = MenuChoice::Kind::Install;
-				choice.install = t[1].cast<std::string>();
+				if (py::len(t) > 2)
+					choice.menuPage = t[2].cast<std::string>();
 			}
 			else if (kind == "join")
 			{
 				choice.kind = MenuChoice::Kind::Join;
+				choice.join = t[1].cast<std::string>();
+			}
+			else if (kind == "relay")
+			{
+				choice.kind = MenuChoice::Kind::Relay;
 				choice.join = t[1].cast<std::string>();
 			}
 			else if (kind == "new")
@@ -1295,6 +1549,8 @@ if _walls:
 				text("era", choice.game.era);
 				text("speed", choice.game.gameSpeed);
 				text("handicap", choice.game.handicap);
+				text("scenarioHandicap", choice.game.scenarioHandicap);
+				text("scenarioSpeed", choice.game.scenarioSpeed);
 				text("civ", choice.game.civilization);
 				text("leader", choice.game.leader);
 				if (d.contains("seed"))
@@ -1334,6 +1590,9 @@ if _walls:
 							set.team = v["team"].cast<int>();
 						choice.game.slots[slot.cast<int>()] = std::move(set);
 					}
+				if (d.contains("addOns"))
+					for (const py::handle a : d["addOns"])
+						choice.addOns.push_back(a.cast<std::string>());
 				if (d.contains("host"))
 					choice.host = d["host"].cast<int>();
 			}
@@ -1378,6 +1637,16 @@ if _walls:
 			printPythonError(e);
 			return false;
 		}
+	}
+
+	bool Screens::themeChanged()
+	{
+		std::filesystem::path now = m_utility.assets().artTheme();
+		if (now == m_themeFile)
+			return false;
+		m_themeFile = std::move(now);
+		py::module_::import("oc4screens").attr("themeChanged")();
+		return true;
 	}
 
 	void Screens::frame(render::MapWindow& window, int width, int height)
@@ -1429,6 +1698,7 @@ if _walls:
 			}
 		}
 		window.setMaxFrameRate(m_utility.engine().maxFrameRate);
+		window.setDrawHidden(m_utility.engine().drawHidden);
 		window.setRenderScale(m_utility.engine().renderScale);
 		g_mapView = m_menu ? nullptr : &window.mapView();
 		if (!m_menu) // (the main menu has no map to scroll)
@@ -1462,12 +1732,20 @@ if _walls:
 					m_seenSize = { width, height };
 					m_sizeChanged = now;
 				}
-				if (m_seenSize != m_laidOut && now - m_sizeChanged > std::chrono::milliseconds(300))
+				const bool restyled = themeChanged();
+				if (restyled || (m_seenSize != m_laidOut && now - m_sizeChanged > std::chrono::milliseconds(300)))
 				{
 					m_laidOut = m_seenSize;
 					screens.attr("setResolution")(width, height);
 					py::module_::import("oc4menu").attr("relayout")();
 					py::module_::import("oc4options").attr("resized")();
+					py::module_::import("oc4net").attr("resized")();
+				}
+				// (a newer release found in the background since the menu was drawn: its notice)
+				if (const std::string update = updateAvailable(); update != m_updateShown)
+				{
+					m_updateShown = update;
+					py::module_::import("oc4menu").attr("updateChanged")();
 				}
 				const auto [mouseX, mouseY] = window.mousePosition();
 				screens.attr("setMouse")(std::max(mouseX, 0), std::max(mouseY, 0));
@@ -1477,7 +1755,7 @@ if _walls:
 				const float dt = m_lastUpdate.time_since_epoch().count() ? std::min(std::chrono::duration<float>(now - m_lastUpdate).count(), 0.25f) : 0.0f;
 				m_lastUpdate = now;
 				for (py::handle id : screens.attr("shownScreens")().cast<py::list>())
-					if (const int screen = id.cast<int>(); screen != m_mainId && screen != kOptionsScreen)
+					if (const int screen = id.cast<int>(); screen != m_mainId && screen != kOptionsScreen && screen != kNetScreen)
 					{
 						m_menuCovered = true;
 						py::module_::import("CvScreensInterface").attr("update")(py::make_tuple(screen, dt));
@@ -1508,13 +1786,15 @@ if _walls:
 				m_seenSize = { width, height };
 				m_sizeChanged = now;
 			}
-			if (m_seenSize != m_laidOut && now - m_sizeChanged > std::chrono::milliseconds(300))
+			const bool restyled = themeChanged();
+			if (restyled || (m_seenSize != m_laidOut && now - m_sizeChanged > std::chrono::milliseconds(300)))
 			{
 				m_laidOut = m_seenSize;
 				screens.attr("reset")(m_mainId);
 				screens.attr("setResolution")(width, height);
 				py::module_::import("CvScreensInterface").attr("showMainInterface")();
 				py::module_::import("oc4options").attr("resized")();
+				py::module_::import("oc4net").attr("resized")();
 				m_utility.gameInterface().makeInterfaceDirty();
 				m_nextMainUpdate = {};
 			}
@@ -1535,6 +1815,30 @@ if _walls:
 				// the points left and makes its lists again after a purchase, Advanced_Start_DIRTY_BIT)
 				if (ui.isInAdvancedStart() && ui.worldBuilder())
 					entry.attr("forceScreenUpdate")(py::make_tuple(py::module_::import("CvScreenEnums").attr("WORLDBUILDER_SCREEN")));
+				// The turn timer's time left, which the original engine draws itself
+				// (CvGameTextMgr::getTurnTimerText; nothing without the timer).
+				CvWString timer;
+				CvGameTextMgr::GetInstance().getTurnTimerText(timer);
+				// (a multiplayer game's own clock, TurnClock.h, in the game core's form)
+				std::wstring text = timer.GetCString();
+				if (const int s = m_netPlayers ? m_netPlayers->seconds : -1; s >= 0)
+					text = std::format(L"{}:{:02}:{:02}{}", s / 3600, s / 60 % 60, s % 60, text.empty() ? L"" : L" -- ") + text;
+				screens.attr("setTurnTimer")(m_mainId, wide(text));
+				if (m_netPlayers)
+				{
+					py::list rows;
+					for (const auto& r : m_netPlayers->rows)
+						rows.append(py::make_tuple(r[0], r[1], r[2] != 0, r[3] != 0, r[4] != 0));
+					const py::object said = py::module_::import("oc4net").attr("players")(m_mainId, rows, m_netPlayers->paused);
+					// (development, OC4_MP_LOG: what the corner says, each time it says something else)
+					static const bool log = std::getenv("OC4_MP_LOG") != nullptr;
+					if (static std::string before; log && !said.is_none())
+						if (const std::string now = said.cast<std::string>(); now != before)
+						{
+							std::printf("  corner: %s\n", (before = now).c_str());
+							std::fflush(stdout);
+						}
+				}
 			}
 			// The turn log, as the game core asks for it.
 			switch (ui.turnLogRequest.exchange(Interface::TurnLog::None))
@@ -1765,7 +2069,7 @@ if _walls:
 		{
 			CvWStringBuffer text;
 			CvWidgetDataStruct w{ item.data1, item.data2, item.option, static_cast<WidgetTypes>(item.widget) };
-			CvDLLWidgetData::getInstance().parseHelp(text, w);
+			Asked::help(text, w);
 			if (!text.isEmpty())
 			{
 				g_help = text.getCString();
@@ -1993,6 +2297,7 @@ if _walls:
 				item.kind == Kind::Edit || item.kind == Kind::Slider;
 			// (a text, setText, is clicked as a button is: the scripts' "EXIT"s are texts)
 			item.mainInterface = !m_menu && info.screen == m_mainId;
+			item.besidePopup = item.mainInterface && info.name.starts_with("OC4Net");
 			item.interactive = hitTest != HITTEST_NOHIT && (buttonLike || item.kind == Kind::Text || item.kind == Kind::Movie || (info.widget >= 0 && info.widget != WIDGET_GENERAL) ||
 				(item.kind == Kind::Header && info.part <= -100)); // (a sorting table's header)
 			item.blocks = (info.screen != m_mainId && (item.kind == Kind::Panel || item.kind == Kind::Image || item.kind == Kind::Graphic || item.kind == Kind::Leaderhead ||
@@ -2266,7 +2571,7 @@ if _walls:
 			}
 			// (one's own leader, with no one it is shown for (data2 -1): takes no click, as the foreign
 			// advisor's in Wine; its help is there. With a data2 of a player it does)
-			if (it.widget == WIDGET_LEADERHEAD && it.data2 < 0 && !right && it.data1 == int(GC.getGameINLINE().getActivePlayer()))
+			if (it.widget == WIDGET_LEADERHEAD && it.data2 < 0 && !right && it.data1 == int(GC.getGame().getActivePlayer()))
 				return;
 			// (a check box turns first: what its action's script then sets it to holds, the military
 			// advisor's leaders)
@@ -2320,7 +2625,7 @@ if _walls:
 					 py::cast(it.widget), py::cast(it.data1), py::cast(it.data2), py::cast(it.option) })
 				args.append(o);
 			// (the host's own screens: the menu's, the turn log's)
-			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.name.starts_with("OC4Flyout") ? "oc4flyout" : it.name.starts_with("OC4Watch") ? "oc4watch" : it.screen == kOptionsScreen ? "oc4options" : m_menu && it.screen == m_mainId ? "oc4menu" :
+			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.name.starts_with("OC4Flyout") ? "oc4flyout" : it.name.starts_with("OC4Watch") ? "oc4watch" : it.screen == kOptionsScreen ? "oc4options" : it.screen == kNetScreen || it.name.starts_with("OC4Net") ? "oc4net" : m_menu && it.screen == m_mainId ? "oc4menu" :
 				it.screen == kTurnLogScreen ? "oc4turnlog" : "CvScreensInterface";
 			py::module_::import(handler).attr("handleInput")(py::tuple(args));
 		}

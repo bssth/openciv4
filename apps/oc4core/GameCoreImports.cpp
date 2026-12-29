@@ -178,6 +178,20 @@ namespace oc4::host
 		UINT WINAPI getACP() { return 1252; }
 
 		constexpr char kCityBarHelp[] = "?setCityBarHelp@CvGameTextMgr@@QEAAXAEAVCvWStringBuffer@@PEAVCvCity@@@Z";
+		// (CvGame::getVoteSelection: exported by the standard game core since openciv4-dll 4737585, and asked of it only, by
+		// the orders' rules, Utility::ruled, which do not run with a mod's game core: OrderLimits::knownMessages)
+		constexpr char kVoteSelection[] = "?getVoteSelection@CvGame@@QEBAPEAUVoteSelectionData@@H@Z";
+		// (CvPlayer::canResearch with the SDK's two parameters: asked of the standard game core only, by the same order rules.
+		// K-Mod and AdvCiv give it a third parameter, so their cores export it under another name.)
+		constexpr char kCanResearch[] = "?canResearch@CvPlayer@@QEBA_NW4TechTypes@@_N@Z";
+		// What a mod's game core may lack: each is looked for before it is called, or asked of the standard one only.
+		bool mayLack(const char* fn)
+		{
+			for (const char* name : { kCityBarHelp, kVoteSelection, kCanResearch })
+				if (std::strcmp(fn, name) == 0)
+					return true;
+			return false;
+		}
 
 		// What the executable imports from the game core that it does not export (a delay-loaded name would fail at its first call).
 		std::string missingExports(HMODULE core)
@@ -193,7 +207,7 @@ namespace oc4::host
 				for (auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + dll->ImportNameTableRVA); name->u1.AddressOfData; ++name)
 				{
 					const char* fn = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + name->u1.AddressOfData)->Name;
-					if (!IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) && !GetProcAddress(core, fn) && std::strcmp(fn, kCityBarHelp) != 0)
+					if (!IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal) && !GetProcAddress(core, fn) && !mayLack(fn))
 						missing += std::string("\n  ") + fn;
 				}
 			}

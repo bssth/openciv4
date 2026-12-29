@@ -1124,7 +1124,7 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 	{
 		constexpr uint32_t kSamplerHeap = 2048; // (SDL's D3D12 SAMPLER_GPU_DESCRIPTOR_COUNT)
 		// (only that backend has the heap: elsewhere a new command buffer and pass every 256 models was work for
-		// nothing, in the browser a twentieth of the main thread's time for a picture)
+		// nothing, in the browser a twentieth of the main thread's time for a picture: docs/performance-plan.md)
 		if (!m_samplerHeap || m_samplersUsed + count < kSamplerHeap)
 		{
 			m_samplersUsed += count;
@@ -1395,11 +1395,9 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 		return image;
 	}
 
-	const GpuImage* Renderer::texture(const AssetResolver& assets, const AssetLocation& loc, RenderStats* stats)
+	// A model's texture from its file; none when it cannot be read.
+	std::shared_ptr<GpuImage> Renderer::loadImage(const AssetResolver& assets, const AssetLocation& loc)
 	{
-		if (const auto it = m_textures.find(loc.key); it != m_textures.end())
-			return it->second.get();
-
 		std::shared_ptr<GpuImage> image;
 		try
 		{
@@ -1422,6 +1420,38 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 		catch (const std::exception&)
 		{
 		}
+		return image;
+	}
+
+	void Renderer::reloadTextures(const AssetResolver& assets, const std::vector<std::string>& keys)
+	{
+		for (const std::string& key : keys)
+		{
+			const auto it = m_textures.find(key);
+			if (it == m_textures.end() || !it->second)
+				continue;
+			const auto loc = assets.locate(key);
+			const auto fresh = loc ? loadImage(assets, *loc) : nullptr;
+			if (!fresh)
+				continue;
+			// (the models hold the image itself, so it takes the new one's picture; the old one goes
+			// with `fresh`, once the frames that draw it are done: SDL sees to that)
+			GpuImage& image = *it->second;
+			std::swap(image.texture, fresh->texture);
+			std::swap(image.width, fresh->width);
+			std::swap(image.height, fresh->height);
+			std::swap(image.mips, fresh->mips);
+			std::swap(image.format, fresh->format);
+			std::swap(image.opaque, fresh->opaque);
+		}
+	}
+
+	const GpuImage* Renderer::texture(const AssetResolver& assets, const AssetLocation& loc, RenderStats* stats)
+	{
+		if (const auto it = m_textures.find(loc.key); it != m_textures.end())
+			return it->second.get();
+
+		std::shared_ptr<GpuImage> image = loadImage(assets, loc);
 		if (stats)
 		{
 			if (image)
@@ -1482,7 +1512,7 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 				mesh.texture = texture(assets, modelLocation, item.material.baseTexture, &stats);
 			if (!item.material.decalTexture.empty())
 				mesh.decal = decalOverride ? decalOverride : texture(assets, modelLocation, item.material.decalTexture, &stats);
-			mesh.solid = mesh.texture && mesh.texture->opaque && !mesh.decal
+			mesh.solid = !mesh.decal
 				&& std::ranges::all_of(item.vertices, [](const scene::Vertex& v) { return (v.color >> 24) == 255; });
 			// (a leader's maps: all four, or its usual look)
 			const std::string* maps[] = { &item.material.envMap, &item.material.normalMap, &item.material.specularMap, &item.material.envMask };
@@ -1861,7 +1891,7 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 			// blended mesh writes depth there; here it writes none). Seen in Wine: the modern
 			// pasture's trough shows its blue water, which our drawing order put under its floor.
 			scene::Material solid;
-			const bool asSolid = mesh.solid && given.alphaBlend && !given.alphaTest && !given.alphaAnimated && given.alpha >= 0.999f && given.zWrite
+			const bool asSolid = mesh.solid && mesh.texture && mesh.texture->opaque && given.alphaBlend && !given.alphaTest && !given.alphaAnimated && given.alpha >= 0.999f && given.zWrite
 				&& given.srcBlend == scene::Blend::SrcAlpha && given.dstBlend == scene::Blend::InvSrcAlpha;
 			if (asSolid)
 			{
@@ -2342,6 +2372,9 @@ float4 PSBlurVRecombine(Out p) : SV_Target
 		// until the screen takes the next one.
 		if (m_window)
 			waitForScreen();
+		// (the first pictures are on the screen: the page takes its own away, tools/wasm/start.js)
+		if (static int shown = 0; m_window && shown < 3 && ++shown == 3)
+			EM_ASM({ Module['oc4Shown']?.(); });
 #endif
 	}
 

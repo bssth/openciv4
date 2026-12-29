@@ -34,7 +34,11 @@ namespace oc4::host
 		std::string era = "ERA_ANCIENT";
 		std::string gameSpeed = "GAMESPEED_NORMAL";
 		std::string handicap = "HANDICAP_NOBLE";
+		std::string scenarioHandicap; // the human's in a scenario with players of its own (empty: as its file says)
+		std::string scenarioSpeed;    // ... and its game speed (as above)
 		std::string civilization, leader; // the human's (CIVILIZATION_..., LEADER_...); empty: as the others, at random
+		int humans = 1;  // the first slots people play (more than one: a server's game)
+		bool multiplayer = false; // others join it as it begins (a server's lobby): the mods' scripts are told so
 		int players = 0; // 0: the world size's default
 		unsigned int seed = 1;
 		// The rest: empty keeps what the game has without them.
@@ -161,6 +165,45 @@ namespace oc4::host
 			if (parts.size() > 3 && !parts[3].empty())
 				set.team = number(parts[3], "--slot team");
 			return { slot, set };
+		}
+
+		// The settings as the command line that gives them again, for another program to start the game.
+		inline std::vector<std::string> arguments(const NewGameSettings& s)
+		{
+			std::vector<std::string> out;
+			const auto add = [&](const char* name, const std::string& value, std::string_view without = {}) {
+				if (!value.empty())
+					out.insert(out.end(), { name, value.starts_with(without) ? value.substr(without.size()) : value });
+			};
+			add("--map", s.mapScript);
+			add("--size", s.worldSize, "WORLDSIZE_");
+			add("--climate", s.climate);
+			add("--sea", s.seaLevel);
+			add("--era", s.era);
+			add("--speed", s.gameSpeed, "GAMESPEED_");
+			add("--difficulty", s.handicap, "HANDICAP_");
+			add("--civ", s.civilization);
+			add("--leader", s.leader);
+			if (s.players > 0)
+				add("--players", std::to_string(s.players));
+			add("--seed", std::to_string(s.seed));
+			for (const auto& [name, on] : s.options)
+				add("--option", name + (on ? "=1" : "=0"));
+			std::string victories;
+			for (const std::string& v : s.victories)
+				victories += (victories.empty() ? "" : ",") + v;
+			add("--victories", victories);
+			for (const auto& [option, value] : s.mapOptions)
+				add("--map-option", std::to_string(option) + '=' + std::to_string(value));
+			for (const auto& [slot, set] : s.slots)
+			{
+				const std::string who = set.status == SlotSetting::Status::Human ? "human" : set.status == SlotSetting::Status::AI ? "ai" : "closed";
+				add("--slot", std::to_string(slot) + '=' + who +
+					(set.status == SlotSetting::Status::Closed ? std::string() : ':' + set.civilization + ':' + set.leader + ':' + (set.team < 0 ? std::string() : std::to_string(set.team))));
+			}
+			if (s.advancedStartPoints >= 0)
+				add("--advanced-start-points", std::to_string(s.advancedStartPoints));
+			return out;
 		}
 	}
 }
