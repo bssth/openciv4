@@ -826,7 +826,7 @@ namespace
 			};
 			window.setGraphics({ option("GRAPHICOPTION_HEALTH_BARS"), option("GRAPHICOPTION_FROZEN_ANIMATIONS"), !option("GRAPHICOPTION_EFFECTS_DISABLED"),
 				utility.graphicOptionChosen(GC.getInfoTypeForString("GRAPHICOPTION_FULLSCREEN", true)), !option("GRAPHICOPTION_GLOBE_VIEW_BUILDINGS_DISABLED"),
-				option("GRAPHICOPTION_LOWRES_TEXTURES"), utility.movieQuality() >= 2, utility.antiAliasing() });
+				utility.movieQuality() >= 2, utility.antiAliasing() });
 		};
 		{
 			std::array<std::string, 3> symbols;
@@ -952,6 +952,7 @@ namespace
 		window.setAutoEndTurn(utility.autoEndTurn());
 		if (opt.noEdgeScroll || opt.viewSeconds > 0) // (scripted runs: never)
 			utility.forceNoEdgeScroll();
+		utility.engine().scripted = opt.viewSeconds > 0;
 		window.setEdgeScroll(utility.edgeScroll());
 		window.setUiScale(utility.uiScale());
 		if (!opt.ownInterface && !screens.start(int(window.width()), int(window.height())))
