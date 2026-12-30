@@ -826,7 +826,8 @@ namespace
 			};
 			window.setGraphics({ option("GRAPHICOPTION_HEALTH_BARS"), option("GRAPHICOPTION_FROZEN_ANIMATIONS"), !option("GRAPHICOPTION_EFFECTS_DISABLED"),
 				utility.graphicOptionChosen(GC.getInfoTypeForString("GRAPHICOPTION_FULLSCREEN", true)), !option("GRAPHICOPTION_GLOBE_VIEW_BUILDINGS_DISABLED"),
-				option("GRAPHICOPTION_LOWRES_TEXTURES"), utility.movieQuality() >= 2, utility.antiAliasing() });
+				option("GRAPHICOPTION_LOWRES_TEXTURES"), utility.movieQuality() >= 2, utility.antiAliasing(),
+				utility.highDetailTerrain(GC.getInfoTypeForString("GRAPHICOPTION_HIRES_TERRAIN", true)) });
 		};
 		{
 			std::array<std::string, 3> symbols;
@@ -2413,6 +2414,7 @@ namespace
 					capture.setGreatWall(std::move(chains));
 				}
 				// (in the WorldBuilder no unit shows as selected, as the original's)
+				window.setHighDetailTerrain(utility.highDetailTerrain(GC.getInfoTypeForString("GRAPHICOPTION_HIRES_TERRAIN", true))); // (before the map: else built twice)
 				window.setMap(capture.capture(ui.worldBuilder() ? nullptr : &ui));
 				if (sounds.started())
 				{
@@ -2884,6 +2886,7 @@ namespace
 		const double captureMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 		const auto focus = opt.lookX >= 0 ? std::pair{ opt.lookX, opt.lookY } : capture.focus();
 		const auto t1 = Clock::now();
+		window.setHighDetailTerrain(utility.highDetailTerrain(GC.getInfoTypeForString("GRAPHICOPTION_HIRES_TERRAIN", true))); // (before the map: else built twice)
 		window.setMap(first, focus.first, focus.second, true);
 		if (focus.first >= 0)
 			window.lookAt(focus.first, focus.second, opt.lookDistance);

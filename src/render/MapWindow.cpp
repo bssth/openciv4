@@ -3687,6 +3687,8 @@ namespace oc4::render
 	MapView& MapWindow::mapView() { return *m->view; }
 	bool MapWindow::globeShown() const { return m->globeShown(); }
 
+	void MapWindow::setHighDetailTerrain(bool on) { m->view->setHighDetailTerrain(on); }
+
 	void MapWindow::setGraphics(Graphics g)
 	{
 		auto& o = m->view->options;
@@ -3695,6 +3697,7 @@ namespace oc4::render
 		o.effects = g.effects;
 		o.globeBuildings = g.globeBuildings;
 		m->lowMovieQuality = g.lowMovieQuality;
+		m->view->setHighDetailTerrain(g.highDetailTerrain);
 		if (m->renderer)
 		{
 			m->renderer->setLowResTextures(g.lowResTextures);
