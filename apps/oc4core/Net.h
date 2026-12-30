@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -54,6 +55,10 @@ namespace oc4::host
 		// A player who joins: the host's address ("name:port"), then the host's answer (blocking).
 		void join(const std::string& address);
 		Welcome awaitWelcome();
+		// The host: what each player's orders are checked with before they go into a frame: why one
+		// may not ("" it may), by the seat whose link it came over. (Set before start(); called on
+		// the links' threads.)
+		void setOrderCheck(std::function<std::string_view(int seat, const Bytes& order)> check) { m_orderCheck = std::move(check); }
 		// The frames begin (the host makes them from now on).
 		void start();
 		// The others are gone (the host left, or this game ends): no more frames.
@@ -63,8 +68,11 @@ namespace oc4::host
 		void submit(Bytes command);
 		// The game's next frame, when there is one (the game thread).
 		bool takeFrame(Frame& frame);
-		// A frame done; every kChecksumEvery-th with the game's checksum.
-		static constexpr uint32_t kChecksumEvery = 30;
+		// A frame done; every kChecksumEvery-th with the game's checksum. (An odd number: the
+		// checksum looks at one of four parts of the game, by the turn slice, which goes up by one
+		// a frame. An even one would meet the same one or two parts each time.)
+		static constexpr uint32_t kChecksumEvery = 31;
+		static_assert(kChecksumEvery % 2 == 1);
 		void executed(uint32_t frame, int checksum);
 		// While a frame's orders run: the game core's own messages then are every game's.
 		bool inFrame() const { return m_inFrame; }
@@ -82,18 +90,33 @@ namespace oc4::host
 		void produceLoop();
 		void broadcast(uint8_t type, const Bytes& payload);
 		void deliver(Frame frame);
+		void compareChecksums(); // (the host, m_mutex held)
+		void lose(Link& link);
+		void gone(Link& link); // (m_mutex held)
+		void startPinging();
+		void pingLoop();
 
 		std::atomic<bool> m_active = false, m_host = false, m_running = false, m_inFrame = false;
 		uintptr_t m_listener = ~uintptr_t(0);
 		std::vector<std::unique_ptr<Link>> m_links; // the host's: one per other player; a player's: the host
 		std::thread m_producer;
+		std::thread m_pinger;                    // every link told "still here" each second
+		std::atomic<bool> m_pinging = false;
 
 		mutable std::mutex m_mutex;
+		std::function<std::string_view(int, const Bytes&)> m_orderCheck;
 		std::vector<Bytes> m_pending;            // the host's: orders for the next frame
 		std::deque<Frame> m_frames;              // frames to run
 		uint32_t m_nextFrame = 0;                // the host's: the next frame's number
 		uint32_t m_executed = 0;                 // frames this game has run
 		std::vector<std::pair<uint32_t, int>> m_checksums; // the host's own, by frame
+		struct Theirs
+		{
+			int seat;
+			uint32_t frame;
+			int checksum;
+		};
+		std::vector<Theirs> m_theirs;            // the host's: the players' not yet compared
 		std::vector<int> m_lostSeats;
 		std::string m_problem;                   // out of sync, a lost link
 		uint32_t m_matched = 0;                  // the host's: checksums that agreed

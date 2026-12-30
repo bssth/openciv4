@@ -1,6 +1,7 @@
 #include "Sounds.h"
 
 #include "audio/Audio.h"
+#include "core/FileUtil.h"
 
 #include "CvGameCoreDLL.h"
 
@@ -10,6 +11,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <map>
 #include <mutex>
@@ -27,11 +30,35 @@ namespace oc4::host
 		using PcmPtr = std::shared_ptr<const audio::Pcm>;
 
 		constexpr float kPlotSize = 180; // world units (PLOT_SIZE), the scripts' distances are in them
+		constexpr float kOwnMusicVolume = 0.7f; // (the player's own files, which have no script: most of the game's music has 70 or 75)
 		constexpr size_t kMaxEffects = 24;
 
 		// The player's volumes (the options' sliders, 0..1): master, music, effects, speech,
 		// ambience, interface.
 		std::atomic<float> g_volumes[6] = { 1, 1, 1, 1, 1, 1 };
+		std::atomic<bool> g_mono = false;
+		std::mutex g_folderMutex;
+		std::string g_musicFolder; // (the player's own music; empty: the era's)
+		std::atomic<int> g_folderChanges = 0;
+
+		// The music files of a folder (MP3, WAV), by name; the folder and the files' paths in UTF-8.
+		std::vector<std::string> musicFiles(const std::string& folder)
+		{
+			std::vector<std::string> out;
+			std::error_code ec;
+			if (folder.empty() || !std::filesystem::is_directory(pathFromUtf8(folder), ec))
+				return out;
+			for (const auto& e : std::filesystem::directory_iterator(pathFromUtf8(folder), ec))
+			{
+				std::string ext = utf8Path(e.path().extension());
+				std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+				if ((ext == ".mp3" || ext == ".wav") && e.is_regular_file(ec))
+					out.push_back(utf8Path(e.path()));
+			}
+			std::ranges::sort(out);
+			return out;
+		}
+		std::atomic<bool> g_worldSounds = true;
 		float userGain(Kind k)
 		{
 			switch (k)
@@ -44,17 +71,30 @@ namespace oc4::host
 			}
 		}
 
-		// How loud each kind plays (the original's options have a slider each).
-		float kindGain(Kind k)
+		// A volume (the script's share of 1, times its slider's) as the gain it plays with: half the
+		// volume is 10 dB quieter, the same for every kind of sound. Measured in Wine (films vol02):
+		// the recording against the sound's own file, 2D sounds of four kinds with scripts of 70 to
+		// 100 and the master and interface sliders at 20, 10, 5 and 2 of 20, all within 4% of this
+		// (0.9 plays at 0.84, 0.45 at 0.265, 0.09 at 0.018).
+		float loudness(float volume)
 		{
-			switch (k)
-			{
-			case Kind::Music: return 0.45f;
-			case Kind::Ambience: return 0.5f;
-			case Kind::Interface: return 0.7f;
-			case Kind::Speech: return 1.0f;
-			default: return 0.9f;
-			}
+			return volume <= 0 ? 0.0f : std::pow(volume, 1.6610f);
+		}
+
+		// The land's ambience by the camera's zoom (0 closest, 1 farthest), and the wind above the
+		// clouds (AS2D_CLOUDWIND), as volumes. Measured in Wine at 0, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9
+		// and 1 (film vol03); between those, straight lines.
+		float landVolume(float zoom)
+		{
+			return zoom < 0.2f ? 1 - zoom : std::max(0.0f, 0.8f * (0.587f - zoom) / 0.387f);
+		}
+		float cloudVolume(float zoom)
+		{
+			if (zoom < 0.49f)
+				return 0;
+			if (zoom < 0.526f)
+				return 0.6f + 0.14f * std::clamp((zoom - 0.505f) / 0.021f, 0.0f, 1.0f);
+			return 0.74f - 0.24f * std::min(1.0f, (zoom - 0.526f) / 0.174f);
 		}
 
 		bool playLog()
@@ -75,6 +115,7 @@ namespace oc4::host
 			int script = -1;
 			std::optional<Place> place;
 			float heard = -1; // (a soundscape's sound: this far from the listener, world units)
+			bool message = false; // (a message's sound)
 		};
 		std::mutex mutex; // (the requests and the talk's music, from any thread)
 		std::vector<Request> queue;
@@ -99,18 +140,24 @@ namespace oc4::host
 		std::vector<Waiting> waiting;
 		std::vector<audio::Device::Voice> effects;
 		std::map<std::pair<int, int>, Clock::time_point> recent;
+		std::map<int, Clock::time_point> recentMessage; // (2D scripts: when a message last played it)
 
 		// Music: one voice at a time; a talk's replaces the era's, fading it out.
 		audio::Device::Voice music = 0, movie = 0;
 		bool musicIsEra = false, musicIsIntro = false, fadingOut = false;
-		float musicGain = 0, fade = 1;
+		float musicVolume = 0, fade = 1;
+		audio::Device::Voice wind = 0; // (the wind above the clouds, while the camera is up there)
+		float windVolume = 0;
 		struct Pending
 		{
 			std::string file, tag;
-			float gain = 0;
+			float volume = 0;
 			bool loop = false, era = false, intro = false;
 		};
 		std::optional<Pending> pending;
+		// The player's own music (the options' Custom Music Folder): its files, as last read.
+		std::vector<std::string> ownTracks;
+		int folderChanges = 0;
 		std::optional<std::pair<int, int>> talk; // (intro, loop) while talking
 		bool introDone = false;
 		Clock::time_point nextTrack{}, lastUpdate{};
@@ -123,7 +170,7 @@ namespace oc4::host
 			struct Bed
 			{
 				std::string file;
-				float gain = 0;
+				float volume = 0;
 				audio::Device::Voice voice = 0; // (0 until decoded)
 			};
 			std::vector<Bed> beds; // its looping 2D sounds
@@ -147,7 +194,7 @@ namespace oc4::host
 		{
 			int script = -1;
 			std::string file, tag;
-			float gain = 0, share = 0, level = 0;
+			float volume = 0, share = 0, level = 0;
 			audio::Device::Voice voice = 0;
 			Clock::time_point heard{};
 		};
@@ -178,7 +225,7 @@ namespace oc4::host
 					if (table == AudioScripts::Script2D && e->looping)
 					{
 						if (std::string file = fileOf(*e); !file.empty())
-							scape.beds.push_back({ std::move(file), volume * pick(e->minVolume, e->maxVolume) / 100 * kindGain(e->kind) });
+							scape.beds.push_back({ std::move(file), volume * pick(e->minVolume, e->maxVolume) / 100 });
 					}
 					else
 						scape.timed.push_back({ Request{ table, script, std::nullopt }, after(e->minDelay, e->maxDelay, now) });
@@ -189,13 +236,30 @@ namespace oc4::host
 
 		void updateScapes(const Listener& l, Clock::time_point now, float dt)
 		{
-			// (louder from close by, as the original's: full at the closest zoom, a quarter from far up)
-			const float zoom = 0.25f + 0.75f * std::clamp(l.closeness, 0.0f, 1.0f);
+			const float land = landVolume(l.zoom) * userGain(Kind::Ambience);
 			const auto setVolumes = [&](Scape& s) {
 				for (auto& b : s.beds)
 					if (b.voice)
-						device->setVolume(b.voice, b.gain * s.fade * zoom * userGain(Kind::Ambience));
+						device->setVolume(b.voice, loudness(b.volume * land) * s.fade);
 			};
+			// The wind up at the clouds.
+			if (const float cloud = cloudVolume(l.zoom); cloud > 0 || wind)
+			{
+				if (!wind)
+					if (const AudioScripts::Script* e = scripts.script(AudioScripts::Script2D, scripts.index("AS2D_CLOUDWIND", AUDIOTAG_2DSCRIPT)))
+						if (const std::string file = fileOf(*e); !file.empty())
+							if (const auto pcm = sound(file); pcm && *pcm)
+							{
+								windVolume = pick(e->minVolume, e->maxVolume) / 100;
+								wind = device->play(*pcm, 0, 0, 1, true);
+							}
+				if (wind)
+				{
+					device->setVolume(wind, loudness(windVolume * cloud * userGain(Kind::Ambience)));
+					if (cloud <= 0)
+						device->stop(wind), wind = 0;
+				}
+			}
 			// The last ones fade out.
 			for (Scape& s : fadingScapes)
 			{
@@ -285,10 +349,26 @@ namespace oc4::host
 			auto it = loading.find(file);
 			if (it == loading.end())
 			{
-				const auto loc = assets.locate(file);
-				if (!loc)
-					return cache[file] = nullptr;
-				auto bytes = std::make_shared<std::vector<std::byte>>(assets.read(*loc));
+				std::shared_ptr<std::vector<std::byte>> bytes;
+				if (pathFromUtf8(file).is_absolute())
+				{
+					// (the player's own music, from their folder)
+					std::ifstream in(pathFromUtf8(file), std::ios::binary);
+					if (!in)
+						return cache[file] = nullptr;
+					bytes = std::make_shared<std::vector<std::byte>>();
+					in.seekg(0, std::ios::end);
+					bytes->resize(size_t(in.tellg()));
+					in.seekg(0);
+					in.read(reinterpret_cast<char*>(bytes->data()), std::streamsize(bytes->size()));
+				}
+				else
+				{
+					const auto loc = assets.locate(file);
+					if (!loc)
+						return cache[file] = nullptr;
+					bytes = std::make_shared<std::vector<std::byte>>(assets.read(*loc));
+				}
 				it = loading.emplace(file, std::async(std::launch::async, [bytes, file]() -> PcmPtr {
 					std::string error;
 					auto pcm = audio::decode(*bytes, &error);
@@ -317,7 +397,7 @@ namespace oc4::host
 
 		void playEffect(const Request& r, const AudioScripts::Script& s, const PcmPtr& pcm, const Listener& l)
 		{
-			float gain = pick(s.minVolume, s.maxVolume) / 100 * kindGain(s.kind) * userGain(s.kind), pan = 0;
+			float gain = loudness(pick(s.minVolume, s.maxVolume) / 100 * userGain(s.kind)), pan = 0;
 			if (r.place)
 			{
 				// As the original's 3D sounds (the Miles sound system's): heard from the camera, at
@@ -326,15 +406,17 @@ namespace oc4::host
 				// middle of the screen is as far as the camera is (2200 at the start's zoom): a
 				// worker's hoe (full within 50-100) is a whisper there, a settler's founding (500)
 				// still clear.
-				const float dx = r.place->x - l.x;
 				const float d = r.heard >= 0 ? r.heard : std::hypot(r.place->x - l.eyeX, r.place->y - l.eyeY, l.eyeZ) * kPlotSize;
 				if (s.cutoffDistance > 0 && d > float(s.cutoffDistance))
 					return;
 				if (s.fullVolumeDistance > 0 && d > float(s.fullVolumeDistance))
 					gain *= float(s.fullVolumeDistance) / d;
-				pan = std::clamp(dx / 8, -1.0f, 1.0f) * 0.8f;
+				// (a sound on the map is 3 dB below the same sound played plain, and moves only a
+				// little to its side: Wine, film vol03, the same file at plots up to 4 to each side)
+				gain *= 0.7071f;
+				pan = 0.25f * std::clamp((r.place->x - l.x) * kPlotSize / std::max(d, 1.0f), -1.0f, 1.0f);
 			}
-			if (gain < 0.01f)
+			if (gain < 0.002f)
 				return;
 			const float pitch = 1 + pick(s.pitchDown, s.pitchUp) / 100000;
 			std::erase_if(effects, [&](auto v) { return !device->playing(v); });
@@ -359,6 +441,11 @@ namespace oc4::host
 			// The messages' sounds (2D) all play, on top of each other, as the original's: a Stack
 			// Attack's fights each end with their victory or defeat sound in the same update (three
 			// fights: the jingle about 10 dB louder in Wine, three copies).
+			// A general 2D sound that a message has just played is not played again: a captured
+			// city's message and its keep-or-raze popup both ask for AS2D_CITYCAPTURE (CvPlayer::
+			// acquireCity, CvDLLButtonPopup::launchRazeCityPopup), and Wine plays it once, as loud
+			// as one victory jingle (testgames/shots/wine-combat/combat-k.mov, cases k12-k14: one
+			// start, the same level along its 4.7 s). How long "just" lasts is ours (1 s).
 			if (r.table != AudioScripts::Script2D)
 			{
 				auto& last = recent[{ int(r.table), r.script }];
@@ -366,6 +453,10 @@ namespace oc4::host
 					return;
 				last = now;
 			}
+			else if (r.message)
+				recentMessage[r.script] = now;
+			else if (auto m = recentMessage.find(r.script); m != recentMessage.end() && now - m->second < std::chrono::seconds(1))
+				return;
 			const std::string file = fileOf(*s);
 			if (file.empty())
 			{
@@ -401,7 +492,7 @@ namespace oc4::host
 						std::string file = fileOf(*s);
 						if (file.empty())
 							continue;
-						territory.push_back({ script, std::move(file), s->id, pick(s->minVolume, s->maxVolume) / 100 * kindGain(Kind::Music) });
+						territory.push_back({ script, std::move(file), s->id, pick(s->minVolume, s->maxVolume) / 100 });
 						it = territory.end() - 1;
 					}
 					it->share = std::clamp(share, 0.0f, 1.0f);
@@ -425,7 +516,7 @@ namespace oc4::host
 								std::printf("  territory music: %s\n", t.tag.c_str());
 						}
 				if (t.voice)
-					device->setVolume(t.voice, t.gain * t.level * userGain(Kind::Music));
+					device->setVolume(t.voice, loudness(t.volume * userGain(Kind::Music)) * t.level);
 				// (a voice still decoding is not heard: the soundtrack goes on meanwhile)
 				if (t.voice)
 					heard += t.level;
@@ -450,7 +541,7 @@ namespace oc4::host
 				const std::string file = fileOf(*s);
 				if (file.empty())
 					return false;
-				pending = Pending{ file, s->id, pick(s->minVolume, s->maxVolume) / 100 * kindGain(Kind::Music), loop, era, intro };
+				pending = Pending{ file, s->id, pick(s->minVolume, s->maxVolume) / 100, loop, era, intro };
 				return true;
 			};
 			if (talk)
@@ -463,6 +554,16 @@ namespace oc4::host
 			}
 			if (now < nextTrack)
 				return;
+			if (!ownTracks.empty())
+			{
+				// (the player's own music instead of the era's, one after another in no order)
+				std::vector<std::string> choices = ownTracks;
+				if (choices.size() > 1)
+					std::erase(choices, lastTrack);
+				lastTrack = choices[std::uniform_int_distribution<size_t>(0, choices.size() - 1)(rng)];
+				pending = Pending{ lastTrack, lastTrack, kOwnMusicVolume, false, true, false };
+				return;
+			}
 			const AudioScripts::Soundtracks* tracks = scripts.soundtracks(eraType);
 			if (!tracks || tracks->scripts.empty())
 				return;
@@ -502,10 +603,10 @@ namespace oc4::host
 					music = 0, fadingOut = false;
 				}
 				else
-					device->setVolume(music, musicGain * fade * (musicIsEra ? eraShare : 1) * userGain(Kind::Music));
+					device->setVolume(music, loudness(musicVolume * userGain(Kind::Music)) * fade * (musicIsEra ? eraShare : 1));
 			}
 			else if (music) // (its slider may have moved; the era's under the leaders')
-				device->setVolume(music, musicGain * (musicIsEra ? eraShare : 1) * userGain(Kind::Music));
+				device->setVolume(music, loudness(musicVolume * userGain(Kind::Music)) * (musicIsEra ? eraShare : 1));
 			if (music)
 				return;
 			if (!pending)
@@ -518,8 +619,8 @@ namespace oc4::host
 			cache.erase(pending->file);
 			if (*pcm)
 			{
-				music = device->play(*pcm, pending->gain * (pending->era ? eraShare : 1) * userGain(Kind::Music), 0, 1, pending->loop);
-				musicGain = pending->gain, fade = 1;
+				music = device->play(*pcm, loudness(pending->volume * userGain(Kind::Music)) * (pending->era ? eraShare : 1), 0, 1, pending->loop);
+				musicVolume = pending->volume, fade = 1;
 				musicIsEra = pending->era, musicIsIntro = pending->intro;
 				if (playLog())
 					std::printf("  music: %s\n", pending->tag.c_str());
@@ -548,23 +649,23 @@ namespace oc4::host
 
 	bool Sounds::started() const { return m->started; }
 
-	void Sounds::play(AudioScripts::Table table, int script, std::optional<Place> place)
+	void Sounds::play(AudioScripts::Table table, int script, std::optional<Place> place, bool message)
 	{
-		if (!m->started || script < 0 || m_quiet)
+		if (!m->started || script < 0 || m_quiet || (table == AudioScripts::Script3D && !g_worldSounds))
 			return;
 		std::lock_guard lock(m->mutex);
 		if (m->queue.size() < 256)
-			m->queue.push_back({ table, script, place });
+			m->queue.push_back({ table, script, place, -1, message });
 	}
 
-	void Sounds::play(std::string_view tag, std::optional<Place> place)
+	void Sounds::play(std::string_view tag, std::optional<Place> place, bool message)
 	{
 		if (!m->started || tag.empty())
 			return;
 		if (const int i = m->scripts.index(tag, AUDIOTAG_2DSCRIPT); i >= 0)
-			play(AudioScripts::Script2D, i, std::nullopt);
+			play(AudioScripts::Script2D, i, std::nullopt, message);
 		else if (const int j = m->scripts.index(tag, AUDIOTAG_3DSCRIPT); j >= 0)
-			play(AudioScripts::Script3D, j, place);
+			play(AudioScripts::Script3D, j, place, message);
 	}
 
 	void Sounds::setTalkMusic(int intro, int loop)
@@ -579,7 +680,7 @@ namespace oc4::host
 	{
 		if (!m->started || !m->device->ok() || !sound)
 			return 0;
-		m->movie = m->device->play(std::move(sound), userGain(Kind::Music));
+		m->movie = m->device->play(std::move(sound), loudness(userGain(Kind::Music)));
 		return m->movie;
 	}
 
@@ -608,17 +709,52 @@ namespace oc4::host
 		m->territoryChange = std::move(music);
 	}
 
+	void Sounds::setWorldSounds(bool on) { g_worldSounds = on; }
+	bool Sounds::worldSounds() { return g_worldSounds; }
+
 	void Sounds::setVolumes(const float volumes[6])
 	{
 		for (int i = 0; i < 6; ++i)
 			g_volumes[i] = std::clamp(volumes[i], 0.0f, 1.0f);
 	}
 
+	void Sounds::setMono(bool mono) { g_mono = mono; }
+
+	void Sounds::setMusicFolder(const std::string& folder)
+	{
+		{
+			const std::lock_guard lock(g_folderMutex);
+			if (folder == g_musicFolder)
+				return;
+			g_musicFolder = folder;
+		}
+		++g_folderChanges;
+	}
+
 	void Sounds::update(const Listener& listener, const std::string& eraType)
 	{
 		if (!m->started || !m->device->ok())
 			return;
-		if (const float master = m->muted ? 0.0f : float(g_volumes[0]); master != m->master)
+		m->device->setMono(g_mono);
+		if (const int changes = g_folderChanges; changes != m->folderChanges)
+		{
+			// Another folder of the player's own music (or none): the era's track playing makes way
+			// at once, faded out, for the next from the new choice.
+			m->folderChanges = changes;
+			std::string folder;
+			{
+				const std::lock_guard lock(g_folderMutex);
+				folder = g_musicFolder;
+			}
+			m->ownTracks = musicFiles(folder);
+			m->lastTrack.clear();
+			if (m->pending && m->pending->era)
+				m->pending.reset();
+			if (m->music && m->musicIsEra)
+				m->fadingOut = true;
+			m->nextTrack = Clock::now();
+		}
+		if (const float master = m->muted ? 0.0f : loudness(g_volumes[0]); master != m->master)
 		{
 			m->master = master;
 			m->device->setMasterVolume(master);
