@@ -98,6 +98,16 @@ namespace oc4::host
 		// No Combat Zoom off): close in, turned towards the attack (its east-west share); then let go
 		// at the battle's end (releaseLockedCamera).
 		bool lookAtBattleZoom = false;
+		// OpenCiv4's options to look at fights with Quick Combat on: a quick fight that is to be shown
+		// (noteQuickFight), told to the main loop as it begins, before the game core has its result:
+		// the point (in plots) the camera is to travel to. The main loop takes the map's picture then,
+		// shows it until the camera is there, and only then the fight's result (main.cpp, FightShow).
+		std::function<void(float x, float y)> quickFightBegins;
+		// ... and the last one told was shown as a battle after all: the game core's own camera.
+		std::function<void()> quickFightWasBattle;
+		// How long the fight's result stays before the game goes on (the user's choice, 2026-12-29:
+		// half a second to see who won), and the longest the camera's travel is waited for.
+		static constexpr std::chrono::milliseconds kFightHoldAfter{ 500 }, kFightTravelAtMost{ 700 };
 		// ... and jumping there at this eye distance (plots; -1: none): a wonder's or religion's
 		// movie screen looking at its city (lookAtCityBuilding).
 		float lookAtJumpDistance = -1;
@@ -484,6 +494,7 @@ namespace oc4::host
 			std::chrono::steady_clock::time_point since;
 		};
 		mutable std::deque<Waiting> m_waiting;
+		mutable std::deque<Waiting> m_forcedForFight; // (forced lines while the camera travels to a quick fight)
 		void showLine(Waiting message, std::chrono::steady_clock::time_point now) const; // (m_shownMutex held)
 		void passMessageTime() const; // (m_shownMutex held)
 		std::chrono::milliseconds m_stagger{ 3300 }; // (between two that wait)
@@ -503,6 +514,13 @@ namespace oc4::host
 		int m_endTurnCounter = 0, m_cycleSelectionCounter = 0;
 		bool m_combatFocus = false;
 		std::optional<IDInfo> m_focusAttacker;
+		// A fight given the focus and told (noteQuickFight), until its focus is taken back.
+		bool m_heldFight = false;
+		void noteQuickFight();
+	public:
+		// (Entities::AddMission: a battle shown, so the fight told was not a quick one)
+		void fightShownAsBattle();
+	private:
 
 		Popup* popupOf(CvPopup* pPopup) { return reinterpret_cast<Popup*>(pPopup); }
 		void closePopup();
@@ -634,6 +652,24 @@ namespace oc4::host
 		static bool battleWait();
 		// OpenCiv4's option Quick enemy moves (the main loop's): the others' walks in half the time.
 		static void setQuickShownMoves(bool on);
+		// OpenCiv4's options to look at quick fights (Utility::fightCameraAttack, fightCameraDefence;
+		// the main loop's): mayHold false where nothing may wait (a game over the network, a referee
+		// who hosts), so only the camera goes there.
+		static void setFightCamera(bool attack, bool defence, bool mayHold);
+		static bool fightCameraAttack();
+		static bool fightCameraDefence();
+		static bool fightMayHold();
+		// While quick fights are being shown (the main loop's FightShow, from a fight's beginning to
+		// its result's half second): the next unit and the camera on an attacker wait (fightHeld), and
+		// the game core's updates too (battleWait) where they may (fightMayHold).
+		static void setFightShowing(bool on);
+		static bool fightHeld();
+		// ... and while the camera is still on its way to one: the messages waiting (the fight's own,
+		// "... has defeated ...", and its sound) are shown with the fight's result, not before.
+		static void setFightTravelling(bool on);
+		static bool fightTravelling();
+		// How many missions (battles, surrenders) were shown so far: a fight with none shown is a quick one.
+		static unsigned shownMissions();
 		// The game is over: the walks, battles, actions and foundings it was showing go.
 		static void endGame();
 

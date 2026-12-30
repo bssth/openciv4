@@ -119,7 +119,9 @@ extern char** environ;
 #include <cstdio>
 #include <cwctype>
 #include <filesystem>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
@@ -974,6 +976,50 @@ namespace
 			bool looked = false;
 		};
 		std::optional<KeptAttacker> keptAttacker;
+		// OpenCiv4's options to look at quick fights (the OpenCiv4 tab). The user's report, 2026-12-30:
+		// "dont start the combat before the map has moved and centered". The game core resolves a
+		// quick fight in the call that begins it (CvUnit::updateCombat), so the camera cannot get there
+		// first; what waits is the picture: the map is taken as each fight begins (Interface::
+		// quickFightBegins, on the game's thread), shown while the camera travels to the fight, and the
+		// fight's result only once it is there, for half a second. Several fights in a row (a stack
+		// attack, the AI's turn) one after the other. The game's updates wait meanwhile, but not over the
+		// network, where only the picture is behind.
+		struct FightShow
+		{
+			render::MapSnapshot before; // (the map as the fight began, its result not yet in)
+			float x = 0, y = 0;
+		};
+		std::mutex fightShowsMutex;
+		std::deque<FightShow> fightShows;
+		enum class FightStage { None, Travel, Hold } fightStage = FightStage::None;
+		Clock::time_point fightStageAt{};
+		float fightX = 0, fightY = 0;
+		ui.quickFightBegins = [&](float x, float y) {
+			std::lock_guard lock(fightShowsMutex);
+			// (over the network the game goes on meanwhile: the picture at most two fights behind)
+			if (host::Net::get().active() && fightShows.size() >= 2)
+				fightShows.pop_front();
+			fightShows.push_back({ capture.capture(ui.worldBuilder() ? nullptr : &ui), x, y });
+			host::Entities::setFightShowing(true), host::Entities::setFightTravelling(true);
+		};
+		ui.quickFightWasBattle = [&] {
+			std::lock_guard lock(fightShowsMutex);
+			if (!fightShows.empty())
+				fightShows.pop_back();
+			if (fightShows.empty() && fightStage == FightStage::None)
+				host::Entities::setFightShowing(false);
+			if (fightShows.empty() && fightStage != FightStage::Travel)
+				host::Entities::setFightTravelling(false);
+		};
+		struct FightHooksOff
+		{
+			host::Interface& ui;
+			~FightHooksOff()
+			{
+				ui.quickFightBegins = nullptr, ui.quickFightWasBattle = nullptr;
+				host::Entities::setFightShowing(false), host::Entities::setFightTravelling(false);
+			}
+		} fightHooksOff{ ui };
 		host::AutoEndTurn autoEndTurn; // (the option: idle turns end by themselves)
 		const auto start = last;
 		long long frames = 0;
@@ -1454,7 +1500,8 @@ namespace
 					CvUnit* unit = CvPlayerAI::getPlayerNonInl(keptAttacker->unit.eOwner).getUnit(keptAttacker->unit.iID);
 					if (!utility.keepAttacker() || !unit || window.inputCount() != keptAttacker->inputs || ui.isDiploOrPopupWaiting())
 						keptAttacker.reset();
-					else if (!unit->isFighting() && !keptAttacker->looked)
+					// (a quick fight the camera went to: once the game has waited after it)
+					else if (!unit->isFighting() && !keptAttacker->looked && !host::Entities::fightHeld())
 					{
 						keptAttacker->looked = true;
 						if (opt.lookX < 0 || opt.viewSeconds <= 0 || std::getenv("OC4_FOLLOW_CAMERA"))
@@ -1472,7 +1519,8 @@ namespace
 					// the attacker; nor while a city's screen is up: the next unit would take the
 					// selection and close it, as when the turn's "what to build" popup is answered with
 					// Examine City. It comes once the screen is left, after the question the city asks again.)
-					if (ui.getCycleSelectionCounter() > 0 && !ui.isDiploOrPopupWaiting() && !keptAttacker && !ui.isCityScreenUp())
+					// (nor while the camera stays on a quick fight: OpenCiv4's options to look at them)
+					if (ui.getCycleSelectionCounter() > 0 && !ui.isDiploOrPopupWaiting() && !keptAttacker && !ui.isCityScreenUp() && !host::Entities::fightHeld())
 					{
 						ui.changeCycleSelectionCounter(-1);
 						if (ui.getCycleSelectionCounter() == 0)
@@ -2326,6 +2374,9 @@ namespace
 			// second and more in a big mod; one that takes longer than a frame leaves the window
 			// live until it is done, and this frame's rest waits for it)
 			const int turn = game.getGameTurn();
+			// (OpenCiv4's options to look at quick fights: the game waits for the camera, but never over
+			// the network, where every player's game would wait for this one)
+			host::Entities::setFightCamera(utility.fightCameraAttack(), utility.fightCameraDefence(), !host::Net::get().active());
 			// (a battle shown: the game goes on a battle slice at a time, as its animation)
 			// (not in the WorldBuilder, but in Advanced Start: what is bought there is carried out by the game)
 			if (mine(player) && !host::Entities::battleWait() && (!ui.worldBuilder() || ui.isInAdvancedStart()))
@@ -2386,6 +2437,54 @@ namespace
 				ui.lookAtPointX = ui.lookAtPointY = -1;
 				ui.lookAtJumpDistance = -1;
 			}
+			// The quick fights told (FightShow), one at a time: the map as the fight began while the
+			// camera travels to it (none when it is well in view already: nothing waits then), then as
+			// it ended, for half a second.
+			{
+				std::lock_guard lock(fightShowsMutex);
+				const auto at = Clock::now();
+				const auto showResult = [&] {
+					window.setMap(fightShows.empty() ? capture.capture(ui.worldBuilder() ? nullptr : &ui) : fightShows.front().before);
+					fightStage = FightStage::Hold, fightStageAt = at;
+					host::Entities::setFightTravelling(false);
+					if (playLog)
+						std::printf("  quick fight shown: the camera to %.1f,%.1f at %.2fs\n", fightX, fightY, std::chrono::duration<double>(at - start).count());
+				};
+				if (fightStage == FightStage::None && !fightShows.empty())
+				{
+					fightX = fightShows.front().x, fightY = fightShows.front().y;
+					window.setMap(fightShows.front().before);
+					fightShows.pop_front();
+					const bool inView = window.pointInView(fightX, fightY, 0.2f);
+					if (playLog)
+						std::printf("  quick fight begins at %.1f,%.1f at %.2fs%s\n", fightX, fightY, std::chrono::duration<double>(at - start).count(),
+							inView ? ", in view" : "");
+					if (inView)
+						showResult();
+					else
+					{
+						if (opt.lookX < 0 || opt.viewSeconds <= 0 || std::getenv("OC4_FOLLOW_CAMERA"))
+							window.centerOnPoint(fightX, fightY);
+						fightStage = FightStage::Travel, fightStageAt = at;
+						host::Entities::setFightTravelling(true);
+					}
+				}
+				else if (fightStage == FightStage::Travel)
+				{
+					const render::MapWindow::Look look = window.look();
+					// (within half a plot: the camera's last ease the fight's result shows in, as the original's battle
+					// begins while its pan to it ends, about 0.45 s, seen on Windows, pn50-films-qc03)
+					const bool there = std::abs(look.x - fightX) < 0.5f && std::abs(look.y - fightY) < 0.5f;
+					if (there || !window.travelling() || at - fightStageAt >= host::Interface::kFightTravelAtMost)
+						showResult();
+				}
+				else if (fightStage == FightStage::Hold && at - fightStageAt >= host::Interface::kFightHoldAfter)
+				{
+					fightStage = FightStage::None;
+					if (fightShows.empty())
+						host::Entities::setFightShowing(false);
+				}
+			}
 			if (std::exchange(ui.releaseCamera, false))
 				window.leaveBattleView();
 			const auto now = Clock::now();
@@ -2413,7 +2512,9 @@ namespace
 					capture.setGreatWall(std::move(chains));
 				}
 				// (in the WorldBuilder no unit shows as selected, as the original's)
-				window.setMap(capture.capture(ui.worldBuilder() ? nullptr : &ui));
+				// (while quick fights are shown: their pictures, above)
+				if (fightStage == FightStage::None && !host::Entities::fightHeld())
+					window.setMap(capture.capture(ui.worldBuilder() ? nullptr : &ui));
 				if (sounds.started())
 				{
 					sounds.setSoundscape(host::Sounds::worldSounds() ? soundscapeHere() : -1);
