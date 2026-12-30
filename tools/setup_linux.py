@@ -24,6 +24,8 @@ PACKAGES = [
     ("freetype-2.13.3.tar.gz", "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.gz", "5c3a8e78f7b24c20b25b54ee575d6daa40007a5f4eea2845861c3409b3021747", "freetype-2.13.3"),
     ("DirectXMath.tar.gz", "https://codeload.github.com/microsoft/DirectXMath/tar.gz/refs/tags/oct2024", "69af50e165e8458b0422068cff24dbdaf7d649c3174f140acbb71c39f3c93716", "DirectXMath-oct2024"),
 ]
+# For the WebAssembly build's movies (tools/wasm/build-ffmpeg.sh).
+FFMPEG = ("ffmpeg-8.0.tar.xz", "https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz", "b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e", "ffmpeg-8.0")
 
 
 def download(name, url, digest):
@@ -57,6 +59,7 @@ def run(*args, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
+    parser.add_argument("--sources-only", action="store_true", help="fetch the sources, build no Python (the WebAssembly build)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
@@ -73,6 +76,9 @@ def main():
     installed_mp3 = EXTERNAL / "dr_libs/dr_mp3.h"
     if not installed_mp3.exists() or installed_mp3.read_bytes() != mp3.read_bytes():
         installed_mp3.write_bytes(mp3.read_bytes())
+    if args.sources_only:
+        unpack(FFMPEG)
+        return
     prefix = EXTERNAL / "python27"
     marker = prefix / ".oc4-complete"
     build_config = "Python-2.7.18 shared ucs4 gnu17 v1\n"
