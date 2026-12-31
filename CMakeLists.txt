@@ -416,6 +416,18 @@ target_link_libraries(oc4_mods PRIVATE oc4_zlib)
 set_target_properties(oc4_mods PROPERTIES CXX_STANDARD 20 CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(oc4core PRIVATE oc4_mods)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set_target_properties(oc4core CvGameCoreDLL PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/python/lib")
+	install(TARGETS oc4core nifview nifscan nifdump animscan themedump soundscan RUNTIME DESTINATION .)
+	install(TARGETS CvGameCoreDLL LIBRARY DESTINATION .)
+	install(FILES "${OC4_PYTHON27_DIR}/lib/libpython2.7.so.1.0" DESTINATION python/lib)
+	install(DIRECTORY "${OC4_PYTHON27_DIR}/lib/python2.7" DESTINATION python/lib)
+	install(CODE [[
+		file(CREATE_LINK "lib/python2.7" "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/python/Lib" SYMBOLIC)
+	]])
+	install(FILES LICENSE DESTINATION .)
+endif()
+
 # ---------------------------------------------------------------- tests
 enable_testing()
 add_executable(asset_paths_test tests/asset_paths_test.cpp)
