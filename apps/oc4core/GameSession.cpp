@@ -156,7 +156,8 @@ namespace oc4::host
 
 		for (const auto& [name, on] : s.options)
 			ic.setOption(static_cast<GameOptionTypes>(infoType(name)), on);
-		if (ic.getOption(GAMEOPTION_ADVANCED_START))
+		const int advancedStart = GC.getInfoTypeForString("GAMEOPTION_ADVANCED_START", true);
+		if (advancedStart >= 0 && ic.getOption(static_cast<GameOptionTypes>(advancedStart)))
 			ic.setNumAdvancedStartPoints(s.advancedStartPoints >= 0 ? s.advancedStartPoints : 600);
 
 		const int numVictories = GC.getNumVictoryInfos();
@@ -240,7 +241,8 @@ namespace oc4::host
 				throw std::runtime_error(std::format("{} random civilizations wanted, {} left to choose from", randomNeeded, civs.size()));
 		}
 
-		const bool leadAnyCiv = ic.getOption(GAMEOPTION_LEAD_ANY_CIV);
+		const int leadAnyCivOption = GC.getInfoTypeForString("GAMEOPTION_LEAD_ANY_CIV", true);
+		const bool leadAnyCiv = leadAnyCivOption >= 0 && ic.getOption(static_cast<GameOptionTypes>(leadAnyCivOption));
 		const int barbarianLeader = GC.getDefineINT("BARBARIAN_LEADER");
 		const HandicapTypes humanHandicap = static_cast<HandicapTypes>(infoTypeOrStandard(s.handicap, NewGameSettings{}.handicap, "STANDARD_HANDICAP"));
 		const HandicapTypes aiHandicap = static_cast<HandicapTypes>(GC.getDefineINT("AI_HANDICAP"));

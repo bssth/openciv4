@@ -396,6 +396,10 @@ set_target_properties(oc4core PROPERTIES CXX_STANDARD 20 CXX_SCAN_FOR_MODULES OF
 if(NOT MSVC)
 	target_compile_options(oc4core PRIVATE -fms-extensions -ferror-limit=0 -Wno-everything -ffp-contract=off)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	# Resolve gGlobals in the selected core. An executable copy would use the stock core's size.
+	target_compile_options(oc4core PRIVATE -fPIC)
+endif()
 if(MSVC)
 	target_compile_options(oc4core PRIVATE /permissive /W3 /EHsc /MP /source-charset:windows-1252 /execution-charset:windows-1252
 		/wd4244 /wd4267 /wd4996 /wd4251 /wd4018 /wd4800)

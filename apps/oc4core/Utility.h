@@ -406,7 +406,8 @@ namespace oc4::host
 			SlotStatus m_status = SS_COMPUTER;
 		};
 		void callUpdater() override {}
-		void openSlot(PlayerTypes) override {}
+		void openSlot(PlayerTypes player) override;
+		void closeSlot(PlayerTypes player) override;
 		// Length of a turn slice; the DLL scales mission animations with it.
 		int getMillisecsPerTurn() override { return 1000; }
 		float getSecsPerTurn() override { return 1.0f; }

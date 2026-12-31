@@ -449,6 +449,9 @@ namespace
 			else
 				throw std::runtime_error("unknown option");
 		}
+		constexpr int maxAutoPlayTurns = 65'536;
+		if (o.turns < 0 || o.turns > maxAutoPlayTurns)
+			throw std::runtime_error(std::format("--turns must be between 0 and {}", maxAutoPlayTurns));
 		if (argc <= 1)
 			o.menu = true; // (started as a game is: its menu)
 		std::string hint;
@@ -566,7 +569,7 @@ namespace
 	constexpr std::chrono::milliseconds kQuickShownMoveSlice{ 150 };
 	bool shownMoveOn()
 	{
-		for (int p = 0; p < MAX_PLAYERS; ++p)
+		for (int p = 0; p < GC.getMAX_PLAYERS(); ++p)
 			if (const CvPlayerAI& player = CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(p));
 				player.isAlive() && player.isTurnActive() && !player.isHuman() && player.hasBusyUnit())
 				return true;
@@ -3205,13 +3208,19 @@ int wmain(int argc, wchar_t** argv)
 			"print >>out, '  units %d, buildings %d, techs %d, civilizations %d, leaders %d, promotions %d, terrains %d, events %d' % (\n"
 			"    gc.getNumUnitInfos(), gc.getNumBuildingInfos(), gc.getNumTechInfos(), gc.getNumCivilizationInfos(),\n"
 			"    gc.getNumLeaderHeadInfos(), gc.getNumPromotionInfos(), gc.getNumTerrainInfos(), gc.getNumEventInfos())\n"
-			"u = gc.getUnitInfo(gc.getInfoTypeForString('UNIT_WARRIOR'))\n"
-			"print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription().encode('utf-8'), u.getCombat(), u.getProductionCost())\n"
-			"t = gc.getTechInfo(gc.getInfoTypeForString('TECH_BRONZE_WORKING'))\n"
-			"print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription().encode('utf-8'), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
+			"i = gc.getInfoTypeForString('UNIT_WARRIOR')\n"
+			"if i >= 0:\n"
+			"    u = gc.getUnitInfo(i)\n"
+			"    print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription().encode('utf-8'), u.getCombat(), u.getProductionCost())\n"
+			"i = gc.getInfoTypeForString('TECH_BRONZE_WORKING')\n"
+			"if i >= 0:\n"
+			"    t = gc.getTechInfo(i)\n"
+			"    print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription().encode('utf-8'), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
 			"print >>out, '  enums: %s = %d, %r' % (cpe.UnitAITypes.UNITAI_ATTACK, cpe.UnitAITypes.UNITAI_ATTACK, cpe.DomainTypes.DOMAIN_SEA)\n"
-			"c = gc.getCivilizationInfo(gc.getInfoTypeForString('CIVILIZATION_AMERICA'))\n"
-			"print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
+			"i = gc.getInfoTypeForString('CIVILIZATION_AMERICA')\n"
+			"if i >= 0:\n"
+			"    c = gc.getCivilizationInfo(i)\n"
+			"    print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
 			"print >>out, '  define MAX_CIV_PLAYERS = %d, START_YEAR = %d' % (gc.getMAX_CIV_PLAYERS(), gc.getDefineINT('START_YEAR'))\n");
 
 		if (!opt.probeSave.empty())
