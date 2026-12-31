@@ -158,13 +158,22 @@ and OpenSSL (libcrypto: the saves' MD5). The game core's flags are clang's, so u
 * Under `external/`, as on macOS: pybind11 2.9.2, zlib 1.3.1, SDL3 3.4.18 (source), dr_libs,
   FreeType 2.13.3 and DirectXMath.
 
+The [headless Linux guide](docs/linux-headless.md) covers the dependency setup script and build preset.
+
 ```sh
 CC=clang CXX=clang++ cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DOC4_SPIRV_SHADERS=ON -DOC4_PYTHON27_DIR=<prefix>
 cmake --build build/linux
-ctest --test-dir build/linux
-build/linux/bin/oc4core --civ4 "<Civ4>" --menu
+ctest --test-dir build/linux --output-on-failure
+install_dir="${OC4_INSTALL_DIR:-$PWD/build/install-linux}"
+cmake --install build/linux --prefix "$install_dir"
+"$install_dir/oc4core" --civ4 "<Civ4>" --menu
 ```
+
+The Linux install bundles the stock core, asset tools and Python 2.7. The executable
+finds them relative to its directory. For movies, make the matching FFmpeg shared
+libraries available to the loader. For a private FFmpeg build, add its `lib` directory
+to `LD_LIBRARY_PATH` when starting the engine.
 
 `<Civ4>` is a Beyond the Sword install's root; Steam's (the Windows version, installed for
 Proton) is at `~/.local/share/Steam/steamapps/common/Sid Meier's Civilization IV Beyond the Sword`.
