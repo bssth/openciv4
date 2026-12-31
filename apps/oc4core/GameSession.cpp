@@ -64,6 +64,13 @@ namespace oc4::host
 		PlayerTypes barbarianPlayer() { return static_cast<PlayerTypes>(GC.getBARBARIAN_PLAYER()); }
 		TeamTypes barbarianTeam() { return static_cast<TeamTypes>(GC.getBARBARIAN_TEAM()); }
 
+		bool hasRecordedVictory()
+		{
+			// Use the vanilla Python bindings, which do not require native winner exports.
+			const pybind11::object game = pybind11::module_::import("CvPythonExtensions").attr("CyGame")();
+			return game.attr("getVictory")().cast<int>() != NO_VICTORY && game.attr("getWinner")().cast<int>() != NO_TEAM;
+		}
+
 		int infoType(const std::string& name)
 		{
 			const int type = GC.getInfoTypeForString(name.c_str());
@@ -644,9 +651,12 @@ namespace oc4::host
 			}
 	}
 
-	void GameSession::autoPlay(int turns, const std::function<void(int turn)>& onTurn)
+	void GameSession::autoPlay(int turns, bool untilVictory, const std::function<void(int turn)>& onTurn)
 	{
+		if (untilVictory && (GC.getGame().getGameState() == GAMESTATE_OVER || hasRecordedVictory()))
+			return;
 		beginAutoPlay(turns);
+		m_autoPlay.untilVictory = untilVictory;
 		while (!autoPlayDone())
 			if (stepAutoPlay() && onTurn)
 				onTurn(GC.getGame().getGameTurn());
@@ -844,13 +854,16 @@ namespace oc4::host
 	bool GameSession::autoPlayDone() const
 	{
 		CvGame& game = GC.getGame();
-		return m_autoPlay.stalled || game.getGameTurn() >= m_autoPlay.endTurn || game.getGameState() == GAMESTATE_OVER;
+		return m_autoPlay.stalled || game.getGameTurn() >= m_autoPlay.endTurn || game.getGameState() == GAMESTATE_OVER ||
+			(m_autoPlay.untilVictory && hasRecordedVictory());
 	}
 
 	bool GameSession::stepAutoPlay()
 	{
 		CvGame& game = GC.getGame();
 		m_utility.pumpMessages();
+		if (m_autoPlay.untilVictory && hasRecordedVictory())
+			return false;
 		m_utility.setUpdating(true);
 		game.update();
 		m_utility.setUpdating(false);

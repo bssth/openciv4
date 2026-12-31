@@ -43,9 +43,9 @@ namespace oc4::host
 		// settings.civilization (else the first playable).
 		void startScenario(const NewGameSettings& settings);
 
-		// AI plays `turns` turns (player 0 watches, as with CyGame.setAIAutoPlay);
+		// AI plays up to `turns` turns and can stop at the first recorded victory.
 		// onTurn runs after each new turn has begun.
-		void autoPlay(int turns, const std::function<void(int turn)>& onTurn = {});
+		void autoPlay(int turns, bool untilVictory, const std::function<void(int turn)>& onTurn = {});
 		// The same in steps, for a host that does other things in between (the map view):
 		// stepAutoPlay is one engine update and tells whether a new turn began.
 		void beginAutoPlay(int turns);
@@ -99,6 +99,7 @@ namespace oc4::host
 			bool stalled = false;
 			std::chrono::steady_clock::time_point turnStart;
 			double cpuStart = 0;
+			bool untilVictory = false;
 		} m_autoPlay;
 	};
 }

@@ -1,7 +1,7 @@
 // oc4core: the x64 engine for the Civ4 BtS game DLL.
 //
 //   oc4core [--civ4 <root>] [--mod <Mods\\Name> | <name> | <mod folder>] [--python-home <dir>] [--log-dir <dir>]
-//           [--turns N [--map Continents] [--size SMALL] [--players N] [--seed N]]
+//           [--turns N [--until-victory] [--map Continents] [--size SMALL] [--players N] [--seed N]]
 //           [--option GAMEOPTION_X[=0|1]]... [--victories VICTORY_A,VICTORY_B | none] [--map-option N=V]...
 //           [--slot N=human|ai|closed[:CIV[:LEADER[:TEAM]]]]... [--advanced-start-points N]
 //           [--load <file.CivBeyondSwordSave>] [--save <file.CivBeyondSwordSave> [--save-at TURN]]
@@ -155,6 +155,7 @@ namespace
 		fs::path pythonHome = OC4_DEFAULT_PYTHON_HOME;
 		fs::path logDir; // DLL logs (xml.log, ...) are written only when set
 		int turns = 0; // > 0: start a new game and let the AI play this many turns
+		bool untilVictory = false; // stop headless autoplay as soon as the core records a winner
 		fs::path probeSave; // development: report how a save's parts line up
 		fs::path load; // continue a saved game instead of starting a new one
 		fs::path save; // save the game when done (or at --save-at, during autoplay)
@@ -347,6 +348,8 @@ namespace
 				o.menuPage = next().string();
 			else if (a == L"--turns")
 				o.turns = std::stoi(next().wstring());
+			else if (a == L"--until-victory")
+				o.untilVictory = true;
 			else if (a == L"--map")
 				o.game.mapScript = next().string();
 			else if (a == L"--size")
@@ -451,6 +454,8 @@ namespace
 		}
 		if (argc <= 1)
 			o.menu = true; // (started as a game is: its menu)
+		if (o.untilVictory && (o.turns <= 0 || o.menu || o.view || o.hostPort > 0 || !o.join.empty() || !o.installMod.empty()))
+			throw std::runtime_error("--until-victory requires headless single-player autoplay with --turns N (N > 0)");
 		std::string hint;
 #ifndef _WIN32
 		if (o.mod)
@@ -3092,6 +3097,9 @@ int wmain(int argc, wchar_t** argv)
 			return std::nullopt;
 		};
 		const auto loadElsewhere = [&](const fs::path& save, int hostPort, int humans) {
+			// This relaunch opens a play window and discards the requested headless run.
+			if (opt.untilVictory)
+				return false;
 			const auto mod = otherMod(save);
 			if (!mod)
 				return false;
@@ -3436,12 +3444,12 @@ int wmain(int argc, wchar_t** argv)
 				// (in a window the AI plays them while the map shows)
 				if (first && opt.turns > 0 && (!opt.view || !opt.screenshot.empty()))
 				{
-					std::printf("\nAI autoplay, %d turns:\n", opt.turns);
+					std::printf("\nAI autoplay, %d turns%s:\n", opt.turns, opt.untilVictory ? " or until victory" : "");
 					host::SamplingProfiler profiler;
 					if (opt.profile)
 						profiler.start();
 					const auto tPlay = std::chrono::steady_clock::now();
-					session.autoPlay(opt.turns, [&](int turn) {
+					session.autoPlay(opt.turns, opt.untilVictory, [&](int turn) {
 						if (turn == opt.saveAt && !opt.save.empty())
 						{
 							session.saveGame(opt.save);
