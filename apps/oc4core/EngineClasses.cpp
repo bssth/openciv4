@@ -7,6 +7,7 @@
 #include "CvGameCoreDLL.h"
 #include "CvEventReporter.h"
 #include "CvFractal.h"
+#include "CvGlobals.h"
 #include "CvRandom.h"
 
 #include <pybind11/pybind11.h>
@@ -116,7 +117,7 @@ namespace oc4::host
 		// made with the static CvString::format), so the order is what tells them apart.
 		host.def("player_statistics", [](int player) {
 			py::list values;
-			if (player < 0 || player >= MAX_PLAYERS)
+			if (player < 0 || player >= GC.getMAX_PLAYERS())
 				return values;
 			std::vector<CvStatBase*> stats;
 			CvEventReporter::getInstance().getPlayerStatistics(static_cast<PlayerTypes>(player), stats);

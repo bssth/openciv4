@@ -53,6 +53,19 @@ namespace oc4::host
 		m_interface.beforeRetire = [this] { stopWatching(); };
 	}
 
+	void Utility::openSlot(PlayerTypes player)
+	{
+		if (player >= 0 && player < GC.getMAX_CIV_PLAYERS() && GC.getInitCore().getSlotStatus(player) == SS_CLOSED)
+			GC.getInitCore().setSlotStatus(player, SS_COMPUTER);
+	}
+
+	void Utility::closeSlot(PlayerTypes player)
+	{
+		// Autoplay can temporarily make a taken seat AI-controlled.
+		if (player >= 0 && player < GC.getMAX_CIV_PLAYERS() && GC.getInitCore().getSlotStatus(player) == SS_COMPUTER)
+			GC.getInitCore().setSlotStatus(player, SS_CLOSED);
+	}
+
 	bool Utility::canWatch(const char** why)
 	{
 		const auto no = [&](const char* reason) {

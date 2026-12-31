@@ -205,6 +205,10 @@ same way and puts master's on GitHub Pages. After changing a shader run
 `<Civ4>` is the install folder with `Assets`, `Warlords` and `Beyond the Sword`; without
 `--civ4` the engine finds it from the registry or Steam.
 
+Use `--turns N` to set an autoplay duration of up to 65,536 turns. With `--load`,
+the duration starts at the save's current turn. Omit `--turns` or pass `--turns 0`
+to use the selected mode's default behavior.
+
 ```bat
 rem the menu: a new game or a saved one
 oc4core.exe --menu
