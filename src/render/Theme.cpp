@@ -651,7 +651,7 @@ namespace oc4::render
 						where.push_back((root / "Mods" / "mod" / "Resource" / rel).lexically_normal());
 				for (const fs::path& file : where)
 				{
-					std::ifstream in(file, std::ios::binary);
+					std::ifstream in(caseMatchedPath(file), std::ios::binary);
 					if (!in)
 						continue;
 					const std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -862,10 +862,29 @@ namespace oc4::render
 	Theme::Theme() : m(std::make_unique<Impl>()) {}
 	Theme::~Theme() = default;
 
-	bool Theme::load(const std::vector<fs::path>& roots)
+	bool Theme::load(const std::vector<fs::path>& roots, std::string_view entry)
 	{
-		// The highest layer's Resource/Civ4.thm: beside its Assets folder (Beyond the Sword's), or in
-		// it, a mod's (AND2 has Assets/Modules/Interface/Resource).
+		// DEFAULT_THEME_NAME is relative to the game or to the mod's original install folder.
+		std::string name(entry);
+		std::ranges::replace(name, '\\', '/');
+		fs::path declared = pathFromUtf8(name);
+		if (!declared.empty() && toLowerAscii(utf8Path(*declared.begin())) == "mods")
+		{
+			auto part = declared.begin();
+			++part;
+			if (part != declared.end())
+				++part; // the mod's directory can have another name here
+			fs::path relative;
+			for (; part != declared.end(); ++part)
+				relative /= *part;
+			declared = relative;
+		}
+		if (declared.has_root_path() || std::ranges::find(declared, fs::path("..")) != declared.end() ||
+			toLowerAscii(utf8Path(declared.extension())) != ".thm")
+			declared.clear();
+
+		// Find the highest layer's theme beside its Assets folder, or in it
+		// (AND2 has Assets/Modules/Interface/Resource).
 		m->roots.clear();
 		for (const fs::path& r : roots)
 			m->roots.push_back(r.parent_path());
@@ -873,8 +892,17 @@ namespace oc4::render
 		for (size_t i = 0; i < roots.size() && file.empty(); ++i)
 		{
 			std::error_code ec;
-			if (fs::is_regular_file(m->roots[i] / "Resource/Civ4.thm", ec))
-				file = m->roots[i] / "Resource/Civ4.thm";
+			if (!declared.empty())
+			{
+				const fs::path candidate = caseMatchedPath(m->roots[i] / declared);
+				if (fs::is_regular_file(candidate, ec))
+					file = candidate;
+			}
+			if (!file.empty())
+				break;
+			if (const fs::path candidate = caseMatchedPath(m->roots[i] / "Resource/Civ4.thm");
+				fs::is_regular_file(candidate, ec))
+				file = candidate;
 			else
 				for (fs::recursive_directory_iterator it(roots[i], fs::directory_options::skip_permission_denied, ec), end; it != end && file.empty();
 					 it.increment(ec))
@@ -1134,12 +1162,14 @@ namespace oc4::render
 		return out;
 	}
 
-	Color Theme::colour(std::string_view name, Color fallback)
+	Color Theme::colour(std::string_view name, Color fallback, float* opacity)
 	{
 		Color c = fallback;
 		float alpha = 1;
 		if (m->loaded && !m->colour(nullptr, m->anywhere(std::string(name)), c, alpha))
 			c = fallback;
+		if (opacity)
+			*opacity = std::clamp(alpha, 0.0f, 1.0f);
 		return c;
 	}
 

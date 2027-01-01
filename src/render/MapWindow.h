@@ -28,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace oc4::render
@@ -40,7 +41,7 @@ namespace oc4::render
 	{
 	public:
 		// offscreen: no window, for screenshots.
-		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen);
+		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, std::string_view themeEntry = {});
 		~MapWindow();
 
 		// Processes window messages; false once the window is closed.

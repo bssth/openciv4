@@ -28,11 +28,11 @@ namespace
 
 	// A 2 x 4 top-down 32-bit TGA: rows 0-1 a half-transparent grey, rows 2-3 opaque, dark grey
 	// on black (the glow).
-	void writeTga(const fs::path& file)
+	void writeTga(const fs::path& file, unsigned char grey = 80)
 	{
 		std::vector<unsigned char> d(18, 0);
 		d[2] = 2, d[12] = 2, d[14] = 4, d[16] = 32, d[17] = 0x28;
-		const unsigned char rows[4][4] = { { 80, 80, 80, 128 }, { 80, 80, 80, 128 }, { 0x1a, 0x1a, 0x1a, 255 }, { 0, 0, 0, 255 } };
+		const unsigned char rows[4][4] = { { grey, grey, grey, 128 }, { grey, grey, grey, 128 }, { 0x1a, 0x1a, 0x1a, 255 }, { 0, 0, 0, 255 } };
 		for (const auto& r : rows)
 			for (int x = 0; x < 2; ++x)
 				d.insert(d.end(), r, r + 4);
@@ -109,6 +109,47 @@ style SF_CtrlTheme_Civ4_Control_Button_Test_Style
 			check(over[0].image && pixel(over[0].image, 0, 0)[3] == 128, "the inherited layer under it unchanged");
 		}
 	}
+	const fs::path mod = dir / "Mod";
+	fs::create_directories(mod / "Assets");
+	fs::create_directories(mod / "Resource/hud");
+	fs::create_directories(dir / "Resource/HUD");
+	writeTga(mod / "Resource/hud/overlay.tga", 160);
+	writeTga(dir / "Resource/HUD/Overlay.tga");
+	std::ofstream(mod / "Resource/Custom.thm") << R"(
+Test_Style {
+	GColor Test_Transparent = GColor(81,172,242,0);
+	GColor Test_Pulse = GColor(247,177,25,100);
+}
+skin Test_Overlay {
+	layer {
+		LayerFlags = GFlags(GCtrlBitmapSkin, GFC_BITMAPSKIN_CENTER_FIXED);
+		Image = GBitmap("HUD/Overlay.tga", HVGrid, 1, 1, 0, 0);
+	}
+}
+)";
+	const std::vector<fs::path> roots{ mod / "Assets", dir / "Assets" };
+	Theme custom;
+	check(custom.load(roots, "Mods\\Pack\\Resource\\Custom.thm") && custom.file() == mod, "declared theme from renamed mod");
+	const Theme::Skin glass = custom.skin("", "Test_Overlay");
+	check(glass.size() == 1 && glass[0].image && glass[0].middle == Theme::Layer::Middle::Fixed &&
+		pixel(glass[0].image, 0, 0)[0] == 160 * 128 / 255,
+		"case-insensitive custom overlay takes priority over exact-case base picture");
+	float opacity;
+	const Color green = custom.colour("Test_Transparent", {}, &opacity);
+	check(green.g == 172 / 255.0f && opacity == 0, "fully transparent theme colour");
+	custom.colour("Test_Pulse", {}, &opacity);
+	check(opacity == 100 / 255.0f, "translucent theme colour");
+	const Color fallback = custom.colour("Test_Missing", { 1, 0, 0 }, &opacity);
+	check(fallback.r == 1 && opacity == 1, "missing theme colour uses the opaque fallback");
+
+	// A mod can use its own nested Civ4.thm with the inherited stock art define.
+	const fs::path nested = mod / "Assets/Modules/Interface/Resource";
+	fs::create_directories(nested);
+	fs::copy_file(mod / "Resource/Custom.thm", nested / "Civ4.thm");
+	Theme inherited;
+	check(inherited.load(roots, "Resource/Civ4.thm") && inherited.file() == nested.parent_path(),
+		"nested mod theme takes priority over the inherited stock theme");
+
 	fs::remove_all(dir);
 	if (failures == 0)
 		std::printf("theme_combine: all checks passed\n");

@@ -12,6 +12,10 @@ namespace oc4
 	// Lower-cases ASCII letters; Civ4 asset paths are case-insensitive.
 	std::string toLowerAscii(std::string s);
 
+	// Resolves on-disk path components by exact spelling first, then ASCII case-insensitive
+	// spelling. Returns an empty path if a component cannot be found.
+	std::filesystem::path caseMatchedPath(const std::filesystem::path& path);
+
 	// A path as UTF-8, for names found on disk: path::string() converts to the system's
 	// code page and throws on what it cannot hold (a mod's "b5 másolata.dds" on a Cyrillic
 	// system). The game never refers to such names, so they only need not stop a scan.

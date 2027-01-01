@@ -1366,13 +1366,16 @@ namespace oc4::render
 				// glass in the interface's blue, light for the one in force, a sign on it)
 				const bool play = it.text == "Play", pause = it.text == "Pause", view = it.text == "View", watch = play || pause || view;
 				const bool green = it.text == "Green";
-				Color colour = watch ? it.state ? Color{ 0.32f, 0.52f, 0.86f } : Color{ 0.13f, 0.2f, 0.36f } : m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_Green", { 0, 0.75f, 0 });
+				float opacity = 1;
+				Color colour = watch ? it.state ? Color{ 0.32f, 0.52f, 0.86f } : Color{ 0.13f, 0.2f, 0.36f } : m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_Green", { 0, 0.75f, 0 }, &opacity);
 				if (!green && !watch)
 				{
-					const Color red = m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_Red", { 0.75f, 0, 0 });
-					const Color dark = m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_DarkRed", { 0.39f, 0, 0 });
+					float redOpacity, darkOpacity;
+					const Color red = m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_Red", { 0.75f, 0, 0 }, &redOpacity);
+					const Color dark = m_theme.colour("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_DarkRed", { 0.39f, 0, 0 }, &darkOpacity);
 					const float k = std::min(endTurnBeat(clock), 1.0f);
-					colour = { dark.r + (red.r - dark.r) * k, dark.g + (red.g - dark.g) * k, dark.b + (red.b - dark.b) * k };
+					colour = { std::lerp(dark.r, red.r, k), std::lerp(dark.g, red.g, k), std::lerp(dark.b, red.b, k) };
+					opacity = std::lerp(darkOpacity, redOpacity, k);
 				}
 				const Theme::Button* frame = m_theme.loaded() && !it.style.empty() ? m_theme.button(it.style) : nullptr;
 				Theme::Skin glass = m_theme.loaded() ? m_theme.skin("", "SF_CtrlTheme_Civ4_Control_Button_EndTurn_Skin") : Theme::Skin{};
@@ -1381,7 +1384,7 @@ namespace oc4::render
 					Theme::draw(o, frame->skin[hot && !frame->skin[1].empty() ? 1 : 0], cx - r, cy - r, cx + r, cy + r, it.alpha);
 					for (Theme::Layer& l : glass)
 						l.image = m_theme.addSigned(l.image, colour);
-					Theme::draw(o, glass, cx - r, cy - r, cx + r, cy + r, it.alpha);
+					Theme::draw(o, glass, cx - r, cy - r, cx + r, cy + r, it.alpha * opacity);
 				}
 				else
 				{

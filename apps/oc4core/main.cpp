@@ -2867,6 +2867,12 @@ namespace
 		window.setGameFontLayout(std::move(groups));
 	}
 
+	std::string_view interfaceTheme()
+	{
+		const CvArtInfoMisc* art = ARTFILEMGR.getMiscArtInfo("DEFAULT_THEME_NAME");
+		return art && art->getPath() ? art->getPath() : "";
+	}
+
 	// The map in a window while the AI plays, or rendered into a file.
 	void runMapView(Options& opt, const AssetResolver& assets, host::GameSession& session, host::Utility& utility, render::MapWindow* menuWindow = nullptr)
 	{
@@ -2876,7 +2882,7 @@ namespace
 			throw std::runtime_error("--play with --screenshot needs --view-seconds");
 		// (the menu's window goes on with the game chosen there)
 		std::optional<render::MapWindow> ownWindow;
-		render::MapWindow& window = menuWindow ? *menuWindow : ownWindow.emplace(assets, opt.viewWidth, opt.viewHeight, offscreen);
+		render::MapWindow& window = menuWindow ? *menuWindow : ownWindow.emplace(assets, opt.viewWidth, opt.viewHeight, offscreen, interfaceTheme());
 		giveFontLayout(window);
 		host::MapCapture capture(assets);
 		const auto t0 = Clock::now();
@@ -3242,7 +3248,7 @@ int wmain(int argc, wchar_t** argv)
 				if (played.menu)
 				{
 					if (!menuWindow)
-						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty()));
+						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty(), interfaceTheme()));
 					std::vector<std::string> maps;
 					std::set<std::string> seen;
 					for (const fs::path& dir : mapDirs)
@@ -3415,7 +3421,7 @@ int wmain(int argc, wchar_t** argv)
 					std::fflush(stdout);
 					// (the window up and live meanwhile, saying who has come; closing it gives up)
 					if (!menuWindow && played.view)
-						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty()));
+						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty(), interfaceTheme()));
 					net.acceptPlayers(int(humans.size()) - 1, [&](int joined) {
 						if (!menuWindow)
 							return true;
@@ -3461,7 +3467,7 @@ int wmain(int argc, wchar_t** argv)
 				{
 					// (the window stays for the games after this one)
 					if (!menuWindow)
-						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty()));
+						giveFontLayout(menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty(), interfaceTheme()));
 					runMapView(played, assets, session, utility, &*menuWindow);
 				}
 				if (!g_next)
