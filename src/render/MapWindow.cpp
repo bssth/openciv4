@@ -76,7 +76,7 @@ namespace oc4::render
 
 	struct MapWindow::Impl
 	{
-		Impl(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen)
+		Impl(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, std::string_view themeEntry)
 			: art(assets), popup(art, theme), ui(art, theme), resolver(assets)
 		{
 			if (!offscreen)
@@ -105,7 +105,7 @@ namespace oc4::render
 			overlay->setArt(&art);
 			// The game's interface theme: the screens' and the popups' look, the text's face (the
 			// game's own Sylfaen, from its folders or Wine's, where the system lacks it).
-			const bool themed = theme.load(assets.layerRoots());
+			const bool themed = theme.load(assets.layerRoots(), themeEntry);
 			overlay->addFontFolders(theme.fontFolders());
 			if (themed)
 			{
@@ -3450,8 +3450,8 @@ namespace oc4::render
 		}
 	};
 
-	MapWindow::MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen)
-		: m(std::make_unique<Impl>(assets, width, height, offscreen))
+	MapWindow::MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, std::string_view themeEntry)
+		: m(std::make_unique<Impl>(assets, width, height, offscreen, themeEntry))
 	{
 	}
 

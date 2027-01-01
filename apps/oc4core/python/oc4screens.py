@@ -2461,6 +2461,26 @@ def dump(path):
 	f.close()
 
 
+def _stackEndTurnLabels(items):
+	"""Draw HUD captions inside the end turn control over its skin."""
+	endTurn = int(_cpe.WidgetTypes.WIDGET_END_TURN)
+	noHit = int(_cpe.HitTestTypes.HITTEST_NOHIT)
+	for index, button in enumerate(items):
+		if button[1] != 'endbutton' or button[17] != endTurn:
+			continue
+		x0, y0, x1, y1 = button[2:6]
+		behind, captions = [], []
+		for item in items[:index]:
+			if (item[1] in ('text', 'label') and item[15] == noHit and
+					x0 <= item[2] < item[4] <= x1 and y0 <= item[3] < item[5] <= y1):
+				captions.append(item)
+			else:
+				behind.append(item)
+		if captions:
+			items[:index + 1] = behind + [button] + captions
+		break
+
+
 def display():
 	"""The display list: what the shown screens draw, back to front.
 
@@ -2504,6 +2524,8 @@ def display():
 					-1, -1, -1, False, 0.0, s.mmSeq))
 		# farther first (GFC's z: smaller is nearer), then in the order they came
 		items.sort(key=lambda i: (-i[21], i[22]))
+		if s.main:
+			_stackEndTurnLabels(items)
 		out.extend(items)
 		# (the minimap over the main interface, under the screens shown over it)
 		if s.minimap is not None and s.main and not _minimapHidden():

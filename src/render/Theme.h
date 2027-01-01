@@ -110,8 +110,9 @@ namespace oc4::render
 		Theme();
 		~Theme();
 
-		// roots: the layers' Assets folders, highest first (Resource/Civ4.thm beside one, or in it).
-		bool load(const std::vector<std::filesystem::path>& roots);
+		// roots: the layers' Assets folders, highest first. entry is the theme path from DEFAULT_THEME_NAME.
+		// The default is Resource/Civ4.thm beside an Assets folder, or in it.
+		bool load(const std::vector<std::filesystem::path>& roots, std::string_view entry = {});
 		bool loaded() const;
 		// The folder whose Resource it came from.
 		std::filesystem::path file() const;
@@ -173,8 +174,8 @@ namespace oc4::render
 		const Table* table(std::string_view style);
 
 		// A colour of the theme's by its full name ("SF_CtrlTheme_Civ4_Control_Color_EndTurnDot_Red");
-		// the fallback when it has none.
-		Color colour(std::string_view name, Color fallback);
+		// the fallback when it has none. Opacity defaults to 1.
+		Color colour(std::string_view name, Color fallback, float* opacity = nullptr);
 		// The bitmap with the colour added, less half (the AddSigned combine): how the end of turn
 		// button's glass takes its red or green.
 		Bitmap addSigned(const Bitmap& bitmap, Color colour);

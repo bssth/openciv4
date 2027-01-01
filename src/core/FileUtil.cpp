@@ -26,6 +26,36 @@ namespace oc4
 				c = static_cast<char>(c - 'A' + 'a');
 		return s;
 	}
+
+	std::filesystem::path caseMatchedPath(const std::filesystem::path& path)
+	{
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		if (fs::exists(path, ec))
+			return path;
+		fs::path result = path.has_root_path() ? path.root_path() : fs::path(".");
+		for (const fs::path& part : path.relative_path())
+		{
+			if (fs::exists(result / part, ec))
+			{
+				result /= part;
+				continue;
+			}
+			const std::string name = toLowerAscii(utf8Path(part));
+			fs::path match;
+			for (fs::directory_iterator it(result, ec), end; it != end && !ec; it.increment(ec))
+			{
+				const fs::path file = it->path().filename();
+				if (toLowerAscii(utf8Path(file)) == name && (match.empty() || file < match))
+					match = file;
+			}
+			if (match.empty())
+				return {};
+			result /= match;
+		}
+		return result;
+	}
+
 	std::string utf8Path(const std::filesystem::path& path)
 	{
 		const std::u8string s = path.u8string();
